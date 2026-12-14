@@ -342,7 +342,6 @@ def main():
         logging.getLogger("e9pay").info("E9pay уже открыта — показываю ее окно")
         return 0
     app.setStyleSheet(theme.QSS)
-    from .. import config
     from .state import computer_label
     config.set_computer_name(computer_label())  # имя компьютера для синхронизации — до открытия базы
     db = Database()
