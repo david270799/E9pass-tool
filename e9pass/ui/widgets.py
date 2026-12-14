@@ -182,7 +182,7 @@ STAGE_TEXT = {"received": "Получен", "progress": "В процессе", "
 STAGE_COLOR = {"received": "#F5C518", "progress": "#4DA3FF", "done": "#3DDC84"}
 STAGE_HINT = {"received": "архив принят, карточка создана",
               "progress": "идет работа: добавлены документы или изменены данные",
-              "done": "экспортирован (реестр или ZIP)"}
+              "done": "экспортирован в ZIP"}
 
 
 def _stage_css(stage: str) -> str:

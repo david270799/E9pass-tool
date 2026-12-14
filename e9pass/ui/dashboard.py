@@ -147,8 +147,7 @@ class DashboardPage(QWidget):
         state.sync_status.connect(lambda t: (self.sync_label.setText(t), self.sync_label.setToolTip(t)))
         self.export_b = export_b = button("Экспорт реестра", primary=True, on_click=self.export_registry)
         export_b.setToolTip("Excel: ФИО, ARC, дата рождения, гражданство, адрес, телефон, e-mail (без банка).\n"
-                            "Только отмеченные галочкой клиенты; если не отмечен никто — все клиенты месяца.\n"
-                            "После экспорта у клиентов этап «Готово».")
+                            "Только отмеченные галочкой клиенты; если не отмечен никто — все клиенты месяца.")
         new_b = button("＋ Новый клиент", on_click=self.new_client)
         new_b.setToolTip("Карточка без архива: потом перетащите в нее фото лица и оборота ID и 통장 — "
                          "программа распознает их как при приемке архива")
@@ -384,8 +383,10 @@ class DashboardPage(QWidget):
         if not clients:
             QMessageBox.information(self, "Нет данных", "В этом месяце нет клиентов.")
             return
-        path, _ = QFileDialog.getSaveFileName(self, "Куда сохранить реестр", f"REESTR_{self.state.period}.xlsx",
-                                              "Excel (*.xlsx)")
+        from datetime import datetime
+        # дата и время в имени: каждый экспорт — новый файл, прежний не перезаписывается
+        name = f"REESTR_{self.state.period}_{datetime.now():%Y-%m-%d_%H-%M}.xlsx"
+        path, _ = QFileDialog.getSaveFileName(self, "Куда сохранить реестр", name, "Excel (*.xlsx)")
         if not path:
             return
         try:
@@ -393,10 +394,7 @@ class DashboardPage(QWidget):
         except PermissionError:
             QMessageBox.warning(self, "Ошибка", "Файл открыт в Excel. Закройте его и повторите.")
             return
-        services.mark_done(self.state.db, [c.id for c in clients])
-        self.state.data_changed.emit()
-        QMessageBox.information(self, "Готово", f"Реестр сохранен:\n{path}\n\nКлиентов в реестре: {len(clients)} "
-                                "— у них этап «Готово».")
+        QMessageBox.information(self, "Готово", f"Реестр сохранен:\n{path}\n\nКлиентов в реестре: {len(clients)}")
 
     def new_client(self):
         cid = services.create_manual_client(self.state.db, self.state.period)

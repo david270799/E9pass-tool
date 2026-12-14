@@ -322,7 +322,7 @@ def mark_changed(db: Database, client_id: int):
 
 
 def mark_done(db: Database, client_ids: Iterable[int]):
-    """После экспорта (реестр, ZIP) — этап «Готово»."""
+    """После экспорта ZIP — этап «Готово» (экспорт реестра Excel этап не меняет)."""
     for cid in client_ids:
         db.update_client(cid, stage=STAGE_DONE)
 
@@ -351,13 +351,36 @@ def set_client_fields(db: Database, client_id: int, **fields):
     _refresh_status(db, client_id, warnings)
 
 
+def scan_settings(client: Client, stem: str, source: Path) -> Optional[dict]:
+    """Настройки редактора скана, с которыми сохранен скан этого фото (углы, поворот, фильтр, поля А4)."""
+    import json
+    try:
+        data = json.loads((client.folder / SCANS / f"{stem}_settings.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if data.get("source") == Path(source).name else None
+
+
+def _save_scan_settings(client: Client, stem: str, source: Path, corners, filter_mode, strength, margin_mm,
+                        rotate, rounded):
+    import json
+    if corners is None:
+        return
+    data = {"source": Path(source).name, "corners": [[float(x), float(y)] for x, y in corners], "rotate": rotate,
+            "filter": filter_mode, "strength": strength, "margin": margin_mm, "rounded": rounded}
+    path = client.folder / SCANS / f"{stem}_settings.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+
+
 def make_id_a4(db: Database, client_id: int, front_path: Path, corners=None,
                filter_mode: str = scan.FILTER_CONTRAST, strength: int = 50, margin_mm: float = 10,
-               rotate: int = 0, manual: bool = False) -> Path:
+               rotate: int = 0, manual: bool = False, rounded: bool = True) -> Path:
     client = db.client(client_id)
     out_dir = client.folder / SCANS
     png, pdf = scan.process_id_photo(Path(front_path), out_dir, corners, filter_mode, strength, margin_mm,
-                                     rotate=rotate)
+                                     rotate=rotate, rounded=rounded)
+    _save_scan_settings(client, "ID_front", front_path, corners, filter_mode, strength, margin_mm, rotate, rounded)
     for d in db.documents_of_type(client_id, BUILTIN_A4):
         db.delete_document(d.id)
     db.add_document(client_id, BUILTIN_A4, pdf, original_name=pdf.name, is_processed_scan=1,
@@ -366,11 +389,13 @@ def make_id_a4(db: Database, client_id: int, front_path: Path, corners=None,
 
 
 def save_back_scan(db: Database, client_id: int, back_path: Path, corners=None,
-                   filter_mode: str = scan.FILTER_CONTRAST, strength: int = 50, rotate: int = 0) -> Path:
+                   filter_mode: str = scan.FILTER_CONTRAST, strength: int = 50, rotate: int = 0,
+                   rounded: bool = True) -> Path:
     """Обработанный скан оборота (для ZIP), без листа А4."""
     client = db.client(client_id)
     png, _ = scan.process_id_photo(Path(back_path), client.folder / SCANS, corners, filter_mode, strength,
-                                   stem="ID_back", rotate=rotate, make_pdf=False)
+                                   stem="ID_back", rotate=rotate, make_pdf=False, rounded=rounded)
+    _save_scan_settings(client, "ID_back", back_path, corners, filter_mode, strength, 0, rotate, rounded)
     for d in db.documents_of_type(client_id, BUILTIN_BACK):
         if d.is_processed_scan:
             db.delete_document(d.id)

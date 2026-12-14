@@ -1,4 +1,4 @@
-"""Обработка фото ID: выравнивание по 4 углам, фильтр «чистый скан», лист А4."""
+"""Обработка фото ID: выравнивание по 4 углам, фильтр («Контраст», «Улучшить»), скругленные углы, лист А4."""
 
 from pathlib import Path
 from typing import Optional, Sequence
@@ -12,6 +12,8 @@ DPI = 300
 CARD_RATIO = 85.6 / 54.0
 
 FILTER_ORIGINAL, FILTER_CONTRAST, FILTER_CLEAN = "original", "contrast", "clean"
+FILTER_ENHANCE = "enhance"   # «Улучшить» — как «магический цвет» в CamScanner
+CORNER_RADIUS = 3.18 / 85.6  # радиус скругления угла ID-карты (ISO 7810) к ее ширине
 
 
 def warp_perspective(img: Image.Image, corners: Sequence[Sequence[float]]) -> Image.Image:
@@ -30,11 +32,57 @@ def warp_perspective(img: Image.Image, corners: Sequence[Sequence[float]]) -> Im
     return result
 
 
+def round_corners(card: Image.Image, fill=(255, 255, 255)) -> Image.Image:
+    """Углы карты скруглены: то, что за скруглением (стол, фон), закрашивается белым —
+    так точки можно ставить на «острые» углы, и фон в углах не виден."""
+    w, h = card.size
+    r = max(2, round(max(w, h) * CORNER_RADIUS))
+    mask = np.zeros((h, w), np.uint8)
+    cv2.rectangle(mask, (r, 0), (w - 1 - r, h - 1), 255, -1)
+    cv2.rectangle(mask, (0, r), (w - 1, h - 1 - r), 255, -1)
+    for cx, cy in ((r, r), (w - 1 - r, r), (r, h - 1 - r), (w - 1 - r, h - 1 - r)):
+        cv2.circle(mask, (cx, cy), r, 255, -1, lineType=cv2.LINE_AA)
+    arr = np.array(card.convert("RGB")).astype(np.float32)
+    a = (mask.astype(np.float32) / 255)[..., None]
+    out = arr * a + np.array(fill, np.float32) * (1 - a)
+    return Image.fromarray(out.astype(np.uint8))
+
+
+def enhance(arr: np.ndarray, strength: int = 50) -> np.ndarray:
+    """«Улучшить»: выравнивает освещение (убирает тени и неравномерный свет), делает фон карты чисто
+    светлым и нейтральным, добавляет локальный контраст, чуть ярче цвета, резкость текста и легкое
+    шумоподавление. Фото и цвета карты остаются цветными."""
+    h, w = arr.shape[:2]
+    # фон / освещение: темное (текст, фото) «закрашиваем» светлым вокруг — расширением по уменьшенной копии,
+    # иначе вокруг фото появится светлый ореол
+    f = 4
+    small = cv2.resize(arr, (max(1, w // f), max(1, h // f)), interpolation=cv2.INTER_AREA)
+    k = max(15, (max(small.shape[:2]) // 3) | 1)
+    bg = cv2.dilate(small, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k)))
+    bg = cv2.GaussianBlur(bg, (0, 0), k / 3)
+    bg = cv2.resize(bg, (w, h), interpolation=cv2.INTER_LINEAR).astype(np.float32)
+    flat = np.clip(arr.astype(np.float32) / np.maximum(bg, 1) * 242, 0, 255).astype(np.uint8)
+    flat = cv2.fastNlMeansDenoisingColored(flat, None, 3, 3, 5, 15)
+    lab = cv2.cvtColor(flat, cv2.COLOR_RGB2LAB)
+    l, a, b = cv2.split(lab)
+    l = cv2.createCLAHE(clipLimit=1.4, tileGridSize=(8, 8)).apply(l)
+    out = cv2.cvtColor(cv2.merge((l, a, b)), cv2.COLOR_LAB2RGB)
+    hsv = cv2.cvtColor(out, cv2.COLOR_RGB2HSV).astype(np.float32)
+    hsv[..., 1] = np.clip(hsv[..., 1] * 1.15, 0, 255)
+    out = cv2.cvtColor(hsv.astype(np.uint8), cv2.COLOR_HSV2RGB)
+    blur = cv2.GaussianBlur(out, (0, 0), 1.2)
+    out = cv2.addWeighted(out, 1.5, blur, -0.5, 0)  # резкость текста
+    alpha = 0.4 + strength / 100 * 0.6           # сила: насколько заметно улучшение
+    return cv2.addWeighted(out, alpha, arr, 1 - alpha, 0)
+
+
 def apply_filter(img: Image.Image, mode: str, strength: int = 50) -> Image.Image:
     """strength 0..100 — сила фильтра."""
     if mode == FILTER_ORIGINAL:
         return img
     arr = np.array(img.convert("RGB"))
+    if mode == FILTER_ENHANCE:
+        return Image.fromarray(enhance(arr, strength))
     if mode == FILTER_CONTRAST:
         lab = cv2.cvtColor(arr, cv2.COLOR_RGB2LAB)
         l, a, b = cv2.split(lab)
@@ -81,7 +129,7 @@ def save_a4_pdf(card: Image.Image, out_path: Path, margin_mm: float = 10) -> Pat
 def process_id_photo(src: Path, out_dir: Path, corners: Optional[Sequence] = None,
                      filter_mode: str = FILTER_CONTRAST, strength: int = 50,
                      margin_mm: float = 10, stem: str = "ID_front", rotate: int = 0,
-                     make_pdf: bool = True):
+                     make_pdf: bool = True, rounded: bool = True):
     """Полный цикл для фото ID: (путь к обработанному PNG, путь к PDF на А4 или None).
 
     corners — в пикселях изображения после поворота rotate (градусы против часовой).
@@ -95,6 +143,8 @@ def process_id_photo(src: Path, out_dir: Path, corners: Optional[Sequence] = Non
         corners = find_card_corners(img)
     card = warp_perspective(img, corners) if corners is not None else img
     card = apply_filter(card, filter_mode, strength)
+    if rounded and corners is not None:
+        card = round_corners(card)
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     png = out_dir / f"{stem}_scan.png"
