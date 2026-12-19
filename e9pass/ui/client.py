@@ -123,7 +123,6 @@ class ClientPage(QWidget):
             old.deleteLater()
         host = QWidget()
         lay = vbox(spacing=10, margins=(18, 16, 14, 16))
-        lay.addWidget(label("ПРОФИЛЬ (ИЗ OCR, МОЖНО ПРАВИТЬ)", caps=True))
         thumbs = hbox(spacing=10)
         for code, text in ((BUILTIN_FRONT, "лицо"), (BUILTIN_BACK, "оборот")):
             d = next((x for x in docs if x.doc_type == code and not x.is_processed_scan), None)
@@ -147,13 +146,13 @@ class ClientPage(QWidget):
         lay.addLayout(thumbs)
         # отметки — на главном экране карточка клиента станет красной
         flags = hbox(spacing=16)
-        for key, text, tip in (("bad_photo", "Плохое качество фото", "Фото ID нечеткое — нужно новое"),
-                               ("not_registered", "Не зарегистрирован", "Клиент еще не зарегистрирован")):
+        for key, text, tip in (("bad_photo", "📷 Плохое фото", "Плохое качество фото ID — на главном экране "
+                                                                 "карточка в красной рамке"),
+                               ("not_registered", "🚫 Не зарег.", "Клиент не зарегистрирован — на главном экране "
+                                                                  "карточка в синей рамке")):
             cb = QCheckBox(text)
             cb.setChecked(bool(getattr(c, key)))
-            cb.setToolTip(tip + " · на главном экране карточка будет красной")
-            cb.setStyleSheet("QCheckBox:checked{color:#E5484D;font-weight:700;}"
-                             "QCheckBox::indicator:checked{background:#E5484D;border-color:#E5484D;}")
+            cb.setToolTip(tip)
             cb.toggled.connect(lambda on, k=key: self.set_flag(k, on))
             flags.addWidget(cb)
         flags.addStretch(1)

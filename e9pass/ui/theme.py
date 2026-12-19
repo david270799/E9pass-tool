@@ -9,6 +9,15 @@ DIM = "#8C8C8C"
 LINE = "rgba(255,255,255,0.14)"
 ACCENT = "#F5C518"
 
+
+def _check_icon() -> str:
+    """Галочка внутри отмеченного квадратика (путь с «/» — так его понимает стиль Qt и на Windows)."""
+    from .. import config
+    return (config.assets_dir() / "check.png").as_posix()
+
+
+CHECK = _check_icon()
+
 QSS = f"""
 * {{ font-family: "Segoe UI", "Malgun Gothic", "Noto Sans KR", sans-serif; font-size: 14px; color: {TEXT}; }}
 QMainWindow, QDialog, #Page {{ background: {BG}; }}
@@ -58,7 +67,10 @@ QComboBox QAbstractItemView {{ background: {SURFACE}; border: 1px solid {LINE}; 
 QCheckBox, QRadioButton {{ spacing: 10px; background: transparent; }}
 QCheckBox::indicator, QRadioButton::indicator {{ width: 18px; height: 18px; }}
 QCheckBox::indicator {{ border: 1.5px solid {TEXT}; border-radius: 4px; background: transparent; }}
-QCheckBox::indicator:checked {{ background: {ACCENT}; border-color: {ACCENT}; image: none; }}
+QCheckBox::indicator:checked {{ background: {ACCENT}; border-color: {ACCENT}; image: url({CHECK}); }}
+QAbstractItemView::indicator {{ width: 18px; height: 18px; border: 1.5px solid {TEXT}; border-radius: 4px;
+                               background: transparent; }}
+QAbstractItemView::indicator:checked {{ background: {ACCENT}; border-color: {ACCENT}; image: url({CHECK}); }}
 QRadioButton::indicator {{ border: 1.5px solid {TEXT}; border-radius: 9px; }}
 QRadioButton::indicator:checked {{ background: {ACCENT}; border-color: {ACCENT}; }}
 

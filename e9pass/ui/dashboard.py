@@ -25,7 +25,8 @@ def local_date(utc_text: str, with_time: bool = False) -> str:
     return dt.strftime("%Y-%m-%d %H:%M" if with_time else "%Y-%m-%d")
 
 
-FLAG_RED = "#E5484D"
+FLAG_RED = "#E5484D"    # плохое качество фото
+FLAG_BLUE = "#3B82F6"   # не зарегистрирован
 
 
 class ClientCard(QFrame):
@@ -35,10 +36,7 @@ class ClientCard(QFrame):
         self.state, self.client_id = state, client.id
         self.selecting = selecting or (lambda: False)  # идет выбор галочками — нажатие выбирает, а не открывает
         self.setProperty("card", True)
-        flagged = bool(client.bad_photo or client.not_registered)
-        if flagged:  # «плохое фото» / «не зарегистрирован» — карточка красная
-            self.setStyleSheet(f"QFrame[card='true']{{border:1.5px solid {FLAG_RED};background:#2a1517;}}"
-                               "QFrame[card='true'][selected='true']{border:1.5px solid white;}")
+        self.flags = (bool(client.bad_photo), bool(client.not_registered))
         self.setCursor(Qt.PointingHandCursor)
         name = label(client.full_name or "(без имени)")
         name.setStyleSheet("font-weight:700;font-size:15px;")
@@ -53,8 +51,7 @@ class ClientCard(QFrame):
         if on_select:
             self.check.toggled.connect(lambda v: on_select(client.id, v))
         self.check.toggled.connect(self._mark_selected)
-        if selected:
-            self.setProperty("selected", True)
+        self._frame(selected)
         warn_icon = QLabel("⚠")
         warn_icon.setStyleSheet(f"color:{theme.ACCENT};font-size:16px;")
         warn_icon.setCursor(Qt.WhatsThisCursor)
@@ -100,12 +97,6 @@ class ClientCard(QFrame):
             chips.addWidget(ch)
         if client.printed:
             chips.addWidget(chip("напечатан"))
-        for on, text in ((client.bad_photo, "📷 плохое фото"), (client.not_registered, "не зарегистрирован")):
-            if on:
-                ch = QLabel(text)
-                ch.setStyleSheet(f"background:{FLAG_RED};color:white;border-radius:6px;padding:2px 7px;"
-                                 "font-size:11.5px;font-weight:700;")
-                chips.addWidget(ch)
         if copies:  # тот же ARC в другом месяце: импорт телефонов / правки могли уйти туда
             ch = chip("⚠ копия в " + ", ".join(copies), "warn")
             ch.setToolTip("Клиент с этим же номером ARC есть еще в месяце: " + ", ".join(copies)
@@ -119,9 +110,26 @@ class ClientCard(QFrame):
         self.setLayout(lay)
 
     def _mark_selected(self, on: bool):
-        self.setProperty("selected", on)
-        self.style().unpolish(self)
-        self.style().polish(self)
+        self._frame(on)
+
+    def _frame(self, selected: bool):
+        """Рамка: выбран — желтая (важнее всего), плохое фото — красная, не зарегистрирован — синяя,
+        оба — наполовину красная, наполовину синяя."""
+        bad, not_reg = self.flags
+        if selected:
+            color = theme.ACCENT
+        elif bad and not_reg:
+            color = (f"qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 {FLAG_RED}, stop:0.5 {FLAG_RED}, "
+                     f"stop:0.501 {FLAG_BLUE}, stop:1 {FLAG_BLUE})")
+        elif bad:
+            color = FLAG_RED
+        elif not_reg:
+            color = FLAG_BLUE
+        else:
+            self.setStyleSheet("")
+            return
+        self.setStyleSheet(f"QFrame[card='true']{{border:2px solid {color};}}" if "gradient" not in color else
+                           f"QFrame[card='true']{{border:2px solid;border-color:{color};}}")
 
     def mouseReleaseEvent(self, e):
         if self.selecting():
