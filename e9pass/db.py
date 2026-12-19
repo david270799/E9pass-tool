@@ -190,9 +190,10 @@ class Database:
                     c.execute(f"ALTER TABLE clients ADD COLUMN {col} TEXT DEFAULT ''")
             if "stage" not in cols:
                 c.execute(f"ALTER TABLE clients ADD COLUMN stage TEXT DEFAULT '{STAGE_RECEIVED}'")
-            for col, default in (("uid", "''"), ("field_times", "'{}'"), ("bad_photo", "0"), ("not_registered", "0")):
+            for col, typ in (("uid", "TEXT DEFAULT ''"), ("field_times", "TEXT DEFAULT '{}'"),
+                             ("bad_photo", "INTEGER DEFAULT 0"), ("not_registered", "INTEGER DEFAULT 0")):
                 if col not in cols:
-                    c.execute(f"ALTER TABLE clients ADD COLUMN {col} TEXT DEFAULT {default}")
+                    c.execute(f"ALTER TABLE clients ADD COLUMN {col} {typ}")
             doc_cols = {r[1] for r in c.execute("PRAGMA table_info(client_documents)")}
             if "file_hash" not in doc_cols:
                 c.execute("ALTER TABLE client_documents ADD COLUMN file_hash TEXT DEFAULT ''")
@@ -243,6 +244,12 @@ class Database:
     def _client(row) -> Client:
         d = dict(row)
         d["warnings"] = json.loads(d.get("warnings") or "[]")
+        # отметки — числа 0/1: в базах, обновленных версией 0.2.30–0.2.31, колонки текстовые и «0» = строка
+        for k in ("bad_photo", "not_registered", "printed"):
+            try:
+                d[k] = int(d.get(k) or 0)
+            except (TypeError, ValueError):
+                d[k] = 0
         return Client(**d)
 
     def periods(self) -> List[str]:

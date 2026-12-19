@@ -296,3 +296,23 @@ def test_registry_columns_and_roundtrip(env, tmp_path):
     db.update_client(cid, phone="", email="")
     services.import_registry_contacts(db, out, period="2026-08")      # тот же файл загружается обратно
     assert (db.client(cid).phone, db.client(cid).email) == ("010-1234-5678", "t@gmail.com")
+
+
+def test_flags_work_on_database_from_old_version(tmp_path):
+    import sqlite3
+    path = tmp_path / "old.sqlite3"
+    with sqlite3.connect(path) as c:   # база старой версии, обновленная 0.2.30–0.2.31 (колонки отметок — TEXT)
+        c.executescript("CREATE TABLE clients (id INTEGER PRIMARY KEY AUTOINCREMENT, batch_period TEXT NOT NULL,"
+                        " full_name TEXT DEFAULT '', warnings TEXT DEFAULT '[]', printed INTEGER DEFAULT 0,"
+                        " bad_photo TEXT DEFAULT 0, not_registered TEXT DEFAULT 0);"
+                        "INSERT INTO clients(batch_period, full_name) VALUES ('2026-11', 'OLD CLIENT');")
+    db = Database(path)
+    c = db.all_clients()[0]
+    assert c.bad_photo == 0 and c.not_registered == 0          # не «включено»
+    db.update_client(c.id, bad_photo=1)
+    assert db.client(c.id).bad_photo == 1
+    db.update_client(c.id, bad_photo=0)
+    assert db.client(c.id).bad_photo == 0                      # снимается
+    fresh = Database(tmp_path / "older.sqlite3")               # совсем старая база без колонок
+    cid = fresh.add_client("2026-11", full_name="X")
+    assert fresh.client(cid).bad_photo == 0
