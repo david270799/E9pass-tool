@@ -30,6 +30,8 @@ CREATE TABLE IF NOT EXISTS clients (
     phone TEXT DEFAULT '',
     email TEXT DEFAULT '',
     stage TEXT DEFAULT 'received',       -- received / progress / done — этап работы с клиентом
+    bad_photo INTEGER DEFAULT 0,         -- отметка «плохое качество фото» (карточка красная)
+    not_registered INTEGER DEFAULT 0,    -- отметка «не зарегистрирован» (карточка красная)
     uid TEXT DEFAULT '',                 -- постоянный id для синхронизации между компьютерами
     field_times TEXT DEFAULT '{}',       -- JSON {поле: [время UTC, компьютер]} — какое изменение новее
     created_at TEXT DEFAULT CURRENT_TIMESTAMP
@@ -98,7 +100,7 @@ DEFAULT_RULES = DEFAULT_RULES + NEW_RULES_V2 + [
 
 CLIENT_FIELDS = ("full_name", "arc_number", "birth_date", "nationality", "registered_address",
                  "bank_name", "account_number", "folder_path", "status", "source_archive",
-                 "master_pdf", "printed", "phone", "email", "stage")
+                 "master_pdf", "printed", "phone", "email", "stage", "bad_photo", "not_registered")
 
 # Поля, которые синхронизируются между компьютерами (пути к файлам у каждого компьютера свои)
 SYNC_FIELDS = tuple(f for f in CLIENT_FIELDS if f not in ("folder_path", "master_pdf")) + ("batch_period", "warnings")
@@ -136,6 +138,8 @@ class Client:
     stage: str = STAGE_RECEIVED
     uid: str = ""
     field_times: str = "{}"
+    bad_photo: int = 0
+    not_registered: int = 0
 
     @property
     def folder(self) -> Path:
@@ -186,7 +190,7 @@ class Database:
                     c.execute(f"ALTER TABLE clients ADD COLUMN {col} TEXT DEFAULT ''")
             if "stage" not in cols:
                 c.execute(f"ALTER TABLE clients ADD COLUMN stage TEXT DEFAULT '{STAGE_RECEIVED}'")
-            for col, default in (("uid", "''"), ("field_times", "'{}'")):
+            for col, default in (("uid", "''"), ("field_times", "'{}'"), ("bad_photo", "0"), ("not_registered", "0")):
                 if col not in cols:
                     c.execute(f"ALTER TABLE clients ADD COLUMN {col} TEXT DEFAULT {default}")
             doc_cols = {r[1] for r in c.execute("PRAGMA table_info(client_documents)")}

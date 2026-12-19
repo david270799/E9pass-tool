@@ -3,7 +3,7 @@
 from pathlib import Path
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QFileDialog, QFrame, QGridLayout, QLabel, QLineEdit, QMessageBox,
+from PySide6.QtWidgets import (QCheckBox, QFileDialog, QFrame, QGridLayout, QLabel, QLineEdit, QMessageBox,
                                QScrollArea, QSizePolicy, QWidget)
 
 from .. import pdf_tools, services
@@ -143,9 +143,21 @@ class ClientPage(QWidget):
                     t.setToolTip("Оборот крупно и правка адреса")
                     t.mousePressEvent = lambda _e, doc=d: self.open_back_viewer(doc)
             thumbs.addWidget(t)
-        thumbs.addWidget(label("Нажмите на фото —\nпроверка и правка", dim=True))
         thumbs.addStretch(1)
         lay.addLayout(thumbs)
+        # отметки — на главном экране карточка клиента станет красной
+        flags = hbox(spacing=16)
+        for key, text, tip in (("bad_photo", "Плохое качество фото", "Фото ID нечеткое — нужно новое"),
+                               ("not_registered", "Не зарегистрирован", "Клиент еще не зарегистрирован")):
+            cb = QCheckBox(text)
+            cb.setChecked(bool(getattr(c, key)))
+            cb.setToolTip(tip + " · на главном экране карточка будет красной")
+            cb.setStyleSheet("QCheckBox:checked{color:#E5484D;font-weight:700;}"
+                             "QCheckBox::indicator:checked{background:#E5484D;border-color:#E5484D;}")
+            cb.toggled.connect(lambda on, k=key: self.set_flag(k, on))
+            flags.addWidget(cb)
+        flags.addStretch(1)
+        lay.addLayout(flags)
 
         self.inputs = {}
 
@@ -339,6 +351,10 @@ class ClientPage(QWidget):
         services.set_client_fields(self.state.db, self.client_id, **values)
         self.state.data_changed.emit()
         self.state.busy_changed.emit("Сохранено")
+
+    def set_flag(self, key, on):
+        self.state.db.update_client(self.client_id, **{key: int(on)})
+        self.state.data_changed.emit()
 
     def set_stage(self, stage):
         self.state.db.update_client(self.client_id, stage=stage)

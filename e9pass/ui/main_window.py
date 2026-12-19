@@ -58,10 +58,12 @@ class MainWindow(QMainWindow):
         self.nav = QButtonGroup(self)
         self.nav_buttons = {}
         # (ключ, текст, короткая подпись для свернутого меню)
+        # карточка клиента открывается с главного экрана — своей вкладки у нее нет
         items = [("dashboard", "1   Импорт и реестр", "1"), ("intake", "      Приемка архивов", "⤓"),
-                 ("client", "2   Документы клиента", "2"), ("print", "3   Печать отчетности", "3"),
+                 ("print", "2   Печать отчетности", "2"),
                  ("doctypes", "☰   Типы документов", "☰"), ("training", "◎   Обучение OCR", "◎"),
                  ("contracts", "▦   Договоры → Excel", "▦")]
+        MORE = ("doctypes", "training", "contracts")  # нужны редко — в раскрывающемся списке «Ещё»
         self.nav_texts = {}
         nav_lay = vbox(spacing=4)
         for key, text, short in items:
@@ -78,6 +80,11 @@ class MainWindow(QMainWindow):
                 line.setFixedHeight(1)
                 line.setStyleSheet("background:rgba(255,255,255,0.10);margin:10px 6px;")
                 nav_lay.addWidget(line)
+                self.more_btn = button("", on_click=lambda: self.set_more_open(not self.more_open))
+                self.more_btn.setObjectName("NavButton")
+                self.more_btn.setStyleSheet(f"QPushButton#NavButton{{color:{theme.MUTED};}}")
+                nav_lay.addWidget(self.more_btn)
+        self.more_items = [self.nav_buttons[k] for k in MORE]
         self.busy = wrap_label("", dim=True)
         self.folder_label = wrap_label(f"Офлайн-режим\n{config.data_dir()}", dim=True)
         self.data_btn = button("▤   Данные клиентов", on_click=self.show_client_data)
@@ -85,6 +92,7 @@ class MainWindow(QMainWindow):
         self.data_btn.setToolTip("Отдельное узкое окно поверх всех окон: ФИО, e-mail, телефон, ID, адрес — "
                                  "нажал на поле, и оно скопировано")
         nav_lay.addWidget(self.data_btn)
+        self.more_items.append(self.data_btn)
         self.client_data = None
         self.ext_btn = button("🧩  Расширение Chrome", flat=True, on_click=self.show_extension)
         self.ext_btn.setStyleSheet(f"QPushButton{{color:{theme.MUTED};text-align:left;}}"
@@ -130,6 +138,7 @@ class MainWindow(QMainWindow):
         self.calendar_timer.timeout.connect(self.state.follow_calendar)
         self.calendar_timer.start(60_000)
         self.set_sidebar_collapsed(self.settings.value("sidebar_collapsed", False, type=bool))
+        self.set_more_open(self.settings.value("more_open", False, type=bool))
         # синхронизация с другими компьютерами: при запуске, по кнопке «Обновить» и каждые 30 минут
         self.syncing = False
         self.state.sync_requested.connect(self.run_sync)
@@ -214,6 +223,8 @@ class MainWindow(QMainWindow):
         self.collapse_btn.setText("»" if collapsed else "«  Свернуть меню")
         self.ext_btn.setText("🧩" if collapsed else "🧩  Расширение Chrome")
         self.data_btn.setText("▤" if collapsed else "▤   Данные клиентов")
+        if hasattr(self, "more_open"):
+            self.set_more_open(self.more_open)
         self.data_btn.setToolTip("Данные клиентов" if collapsed else self.data_btn.toolTip())
         self.data_btn.setStyleSheet("text-align:center;padding:10px 0;" if collapsed else "")
         self.ext_btn.setToolTip("Расширение Chrome" if collapsed else "")
@@ -266,11 +277,24 @@ class MainWindow(QMainWindow):
                 return True
         return super().eventFilter(obj, event)
 
+    def set_more_open(self, opened: bool):
+        """«Ещё»: редко нужные разделы (типы документов, обучение OCR, договоры, данные клиентов)."""
+        self.more_open = opened
+        self.settings.setValue("more_open", opened)
+        for b in self.more_items:
+            b.setVisible(opened)
+        collapsed = getattr(self, "sidebar_collapsed", False)
+        self.more_btn.setText(("▾" if opened else "▸") if collapsed else
+                              ("▾   Ещё" if opened else "▸   Ещё"))
+        self.more_btn.setToolTip("Типы документов, Обучение OCR, Договоры → Excel, Данные клиентов")
+        self.more_btn.setStyleSheet(f"QPushButton#NavButton{{color:{theme.MUTED};"
+                                    + ("text-align:center;padding:10px 0;}" if collapsed else "}"))
+
     def show_page(self, key: str):
         if key == "client" and not self.pages["client"].client_id:
             first = self.state.db.clients(self.state.period)
             if not first:
-                self.nav_buttons[self._current_key()].setChecked(True)
+                self.nav_buttons.get(self._current_key(), self.nav_buttons["dashboard"]).setChecked(True)
                 self.busy.setText("Сначала выберите клиента на дашборде")
                 return
             self.pages["client"].open(first[0].id)
@@ -278,7 +302,10 @@ class MainWindow(QMainWindow):
         if hasattr(page, "refresh") and key in ("client", "print", "doctypes", "dashboard", "training"):
             page.refresh()
         self.stack.setCurrentWidget(page)
-        self.nav_buttons[key].setChecked(True)
+        # карточка клиента — часть главного экрана: подсвечен «Импорт и реестр»
+        self.nav_buttons.get(key, self.nav_buttons["dashboard"]).setChecked(True)
+        if key in ("doctypes", "training", "contracts") and not self.more_open:
+            self.set_more_open(True)
 
     def _current_key(self):
         cur = self.stack.currentWidget()

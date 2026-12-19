@@ -25,11 +25,20 @@ def local_date(utc_text: str, with_time: bool = False) -> str:
     return dt.strftime("%Y-%m-%d %H:%M" if with_time else "%Y-%m-%d")
 
 
+FLAG_RED = "#E5484D"
+
+
 class ClientCard(QFrame):
-    def __init__(self, state, client, docs, rule_names, selected=False, on_select=None, copies=(), where=None):
+    def __init__(self, state, client, docs, rule_names, selected=False, on_select=None, copies=(), where=None,
+                 selecting=None):
         super().__init__()
         self.state, self.client_id = state, client.id
+        self.selecting = selecting or (lambda: False)  # идет выбор галочками — нажатие выбирает, а не открывает
         self.setProperty("card", True)
+        flagged = bool(client.bad_photo or client.not_registered)
+        if flagged:  # «плохое фото» / «не зарегистрирован» — карточка красная
+            self.setStyleSheet(f"QFrame[card='true']{{border:1.5px solid {FLAG_RED};background:#2a1517;}}"
+                               "QFrame[card='true'][selected='true']{border:1.5px solid white;}")
         self.setCursor(Qt.PointingHandCursor)
         name = label(client.full_name or "(без имени)")
         name.setStyleSheet("font-weight:700;font-size:15px;")
@@ -43,6 +52,7 @@ class ClientCard(QFrame):
         self.check.setToolTip("Отметить — для передачи коллеге")
         if on_select:
             self.check.toggled.connect(lambda v: on_select(client.id, v))
+        self.check.toggled.connect(self._mark_selected)
         if selected:
             self.setProperty("selected", True)
         warn_icon = QLabel("⚠")
@@ -90,6 +100,12 @@ class ClientCard(QFrame):
             chips.addWidget(ch)
         if client.printed:
             chips.addWidget(chip("напечатан"))
+        for on, text in ((client.bad_photo, "📷 плохое фото"), (client.not_registered, "не зарегистрирован")):
+            if on:
+                ch = QLabel(text)
+                ch.setStyleSheet(f"background:{FLAG_RED};color:white;border-radius:6px;padding:2px 7px;"
+                                 "font-size:11.5px;font-weight:700;")
+                chips.addWidget(ch)
         if copies:  # тот же ARC в другом месяце: импорт телефонов / правки могли уйти туда
             ch = chip("⚠ копия в " + ", ".join(copies), "warn")
             ch.setToolTip("Клиент с этим же номером ARC есть еще в месяце: " + ", ".join(copies)
@@ -102,7 +118,15 @@ class ClientCard(QFrame):
             self.setToolTip("Проверьте: " + "; ".join(client.warnings))
         self.setLayout(lay)
 
+    def _mark_selected(self, on: bool):
+        self.setProperty("selected", on)
+        self.style().unpolish(self)
+        self.style().polish(self)
+
     def mouseReleaseEvent(self, e):
+        if self.selecting():
+            self.check.toggle()  # выбор начат: нажатие по карточке отмечает / снимает, а не открывает
+            return
         self.state.open_client.emit(self.client_id)
 
     def set_stage(self, stage):
@@ -336,7 +360,7 @@ class DashboardPage(QWidget):
         self.period_label.setText(p)
         db = self.state.db
         clients = db.clients(p)
-        groups = {"all": clients, "warn": [c for c in clients if c.warnings]}
+        groups = {"all": clients, "warn": [c for c in clients if c.warnings or c.bad_photo or c.not_registered]}
         for stage in ("received", "progress", "done"):
             groups[stage] = [c for c in clients if c.stage == stage]
         self.t_clients.value_label.setText(str(len(clients)))
@@ -368,7 +392,8 @@ class DashboardPage(QWidget):
         for i, c in enumerate(shown):
             copies = sorted(arc_periods.get(re.sub(r"\D", "", c.arc_number or ""), set()) - {p})
             self.grid.addWidget(ClientCard(self.state, c, db.documents(c.id), names, c.id in self.selected,
-                                           self._toggle, copies, self._where(c, presence, pcs)), i // 3, i % 3)
+                                           self._toggle, copies, self._where(c, presence, pcs),
+                                           selecting=lambda: bool(self.selected)), i // 3, i % 3)
         for col in range(3):
             self.grid.setColumnStretch(col, 1)
         self.empty.setVisible(not clients)
