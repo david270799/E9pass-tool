@@ -20,7 +20,7 @@ stray = []
 class Watch(QObject):
     def eventFilter(self, obj, ev):
         if ev.type() == QEvent.Show and obj.isWidgetType() and obj.isWindow() and not isinstance(obj, QMenu):
-            if obj.objectName() != "qtooltip_label" and obj.__class__.__name__ not in ("MainWindow", "QDialog", "TrainDialog"):
+            if obj.objectName() != "qtooltip_label" and obj.__class__.__name__ not in ("MainWindow", "QDialog", "TrainDialog", "ClientDataWindow", "LogoBubble"):
                 stray.append(f"{obj.__class__.__name__} {getattr(obj, 'text', lambda: '')()!r}")
         return False
 w = Watch(); app.installEventFilter(w)
@@ -39,6 +39,17 @@ for cid in ids:
     win.show_page("dashboard"); app.processEvents()
 for key in ("intake", "print", "doctypes", "training", "contracts", "dashboard"):
     win.show_page(key); app.processEvents()
+dash = win.pages["dashboard"]                     # кнопки главного экрана
+dash.select_all(); app.processEvents()
+dash.clear_selection(); app.processEvents()
+dash._toggle(ids[0], True); dash.refresh(); app.processEvents()
+for key, b in dash.filter_buttons.items():
+    b.click(); app.processEvents()
+dash._shift(1); app.processEvents(); dash._shift(-1); app.processEvents()
+win.set_more_open(True); app.processEvents(); win.set_more_open(False); app.processEvents()
+win.toggle_sidebar(); app.processEvents(); win.toggle_sidebar(); app.processEvents()
+win.show_client_data(); app.processEvents(); win.client_data.open_client(ids[0]); app.processEvents()
+win.client_data.to_bubble(); app.processEvents(); win.client_data.restore_from_bubble(); app.processEvents()
 from e9pass.ui.train_dialog import TrainDialog
 from e9pass import training
 d = TrainDialog(training.TrainingStore(), win); d.show(); app.processEvents(); d.close()
