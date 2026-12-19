@@ -26,7 +26,7 @@ def local_date(utc_text: str, with_time: bool = False) -> str:
 
 
 FLAG_RED = "#E5484D"    # плохое качество фото
-FLAG_BLUE = "#3B82F6"   # не зарегистрирован
+FLAG_ORANGE = "#F59E0B"  # не зарегистрирован (уголок «!»)
 
 
 class ClientCard(QFrame):
@@ -37,6 +37,14 @@ class ClientCard(QFrame):
         self.selecting = selecting or (lambda: False)  # идет выбор галочками — нажатие выбирает, а не открывает
         self.setProperty("card", True)
         self.flags = (bool(client.bad_photo), bool(client.not_registered))
+        self.corner = None
+        if client.not_registered:  # не зарегистрирован — оранжевый уголок «!» справа сверху
+            self.corner = QLabel("!", self)
+            self.corner.setAlignment(Qt.AlignCenter)
+            self.corner.setFixedSize(26, 24)
+            self.corner.setToolTip("Не зарегистрирован")
+            self.corner.setStyleSheet(f"background:{FLAG_ORANGE};color:#121212;font-weight:900;font-size:14px;"
+                                      "border-top-right-radius:14px;border-bottom-left-radius:10px;")
         self.setCursor(Qt.PointingHandCursor)
         name = label(client.full_name or "(без имени)")
         name.setStyleSheet("font-weight:700;font-size:15px;")
@@ -104,7 +112,9 @@ class ClientCard(QFrame):
             chips.addWidget(ch)
         added = label(f"добавлен {local_date(client.created_at)}", dim=True)
         added.setToolTip(f"Дата добавления в программу: {local_date(client.created_at, with_time=True)}")
-        lay = vbox(top, hbox(arc, info, None, spacing=14), addr, added, chips, spacing=6, margins=(16, 14, 16, 14))
+        # справа отступ больше, если есть уголок «!» — он не закрывает ✕
+        lay = vbox(top, hbox(arc, info, None, spacing=14), addr, added, chips, spacing=6,
+                   margins=(16, 14, 30 if client.not_registered else 16, 14))
         if client.warnings:
             self.setToolTip("Проверьте: " + "; ".join(client.warnings))
         self.setLayout(lay)
@@ -113,23 +123,17 @@ class ClientCard(QFrame):
         self._frame(on)
 
     def _frame(self, selected: bool):
-        """Рамка: выбран — желтая (важнее всего), плохое фото — красная, не зарегистрирован — синяя,
-        оба — наполовину красная, наполовину синяя."""
-        bad, not_reg = self.flags
-        if selected:
-            color = theme.ACCENT
-        elif bad and not_reg:
-            color = (f"qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 {FLAG_RED}, stop:0.5 {FLAG_RED}, "
-                     f"stop:0.501 {FLAG_BLUE}, stop:1 {FLAG_BLUE})")
-        elif bad:
-            color = FLAG_RED
-        elif not_reg:
-            color = FLAG_BLUE
-        else:
-            self.setStyleSheet("")
-            return
-        self.setStyleSheet(f"QFrame[card='true']{{border:2px solid {color};}}" if "gradient" not in color else
-                           f"QFrame[card='true']{{border:2px solid;border-color:{color};}}")
+        """Рамка: выбран — желтая (важнее всего), плохое фото — красная.
+        «Не зарегистрирован» — оранжевый уголок «!» справа сверху (см. resizeEvent)."""
+        bad, _not_reg = self.flags
+        color = theme.ACCENT if selected else (FLAG_RED if bad else "")
+        self.setStyleSheet(f"QFrame[card='true']{{border:2px solid {color};}}" if color else "")
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        if self.corner is not None:
+            self.corner.move(self.width() - self.corner.width(), 0)
+            self.corner.raise_()
 
     def mouseReleaseEvent(self, e):
         if self.selecting():

@@ -152,7 +152,7 @@ class ClientPage(QWidget):
         for key, text, tip in (("bad_photo", "📷 Плохое фото", "Плохое качество фото ID — на главном экране "
                                                                  "карточка в красной рамке"),
                                ("not_registered", "🚫 Не зарег.", "Клиент не зарегистрирован — на главном экране "
-                                                                  "карточка в синей рамке")):
+                                                                  "у карточки оранжевый уголок «!»")):
             cb = QCheckBox(text)
             cb.setChecked(bool(getattr(c, key)))
             cb.setToolTip(tip)
