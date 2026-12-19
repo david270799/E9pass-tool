@@ -2,11 +2,12 @@
 
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QSize, Qt
+from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import (QCheckBox, QFileDialog, QFrame, QGridLayout, QLabel, QLineEdit, QMessageBox,
                                QScrollArea, QSizePolicy, QWidget)
 
-from .. import pdf_tools, services
+from .. import config, pdf_tools, services
 from ..db import BUILTIN_A4, BUILTIN_BACK, BUILTIN_FRONT
 from . import theme
 from .widgets import (BusyBar, DropZone, NoWheelComboBox, StageButton, button, clear_layout, frame, hbox, label, open_path, run_task,
@@ -31,9 +32,11 @@ class ClientPage(QWidget):
         back = button("←  Назад", on_click=lambda: self.state.navigate.emit("dashboard"))
         back.setToolTip("Вернуться к списку клиентов")
         back.setStyleSheet("QPushButton{font-size:15px;font-weight:700;min-height:40px;padding:0 18px;}")
-        self.btn_folder = button("📂", on_click=lambda: open_path(self.client().folder))
+        self.btn_folder = button("", on_click=lambda: open_path(self.client().folder))
+        self.btn_folder.setIcon(QIcon(str(config.assets_dir() / "folder.png")))  # контурный значок в стиле кнопок
+        self.btn_folder.setIconSize(QSize(20, 20))
         self.btn_folder.setToolTip("Открыть папку клиента")
-        self.btn_folder.setStyleSheet("QPushButton{font-size:18px;padding:0 12px;}")
+        self.btn_folder.setStyleSheet("QPushButton{padding:0 12px;}")
         self.btn_report = button("Отчет OCR", on_click=self.ocr_report)
         self.btn_report.setToolTip("Строки, которые увидел OCR, и что из них взято — чтобы отправить разработчику")
         self.btn_take = button("⤓ Забрать", on_click=self.take_documents)
