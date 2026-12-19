@@ -63,7 +63,9 @@ class TrainDialog(QDialog):
             else:
                 text = "стандартная"
             back = button("Вернуть прежнюю", small=True, on_click=lambda _=False, k=key: self.rollback(k))
-            back.setVisible(ocr_trainer.active_model(key) is not None)
+            # скрываем, а не setVisible(True): виджет без родителя показался бы маленьким окном
+            if ocr_trainer.active_model(key) is None:
+                back.hide()
             self.models_box.addLayout(hbox(label(m["title"]), None, label(text, dim=True), back, spacing=10))
         self.setup_b.setVisible(not ready)
         self.train_b.setEnabled(ready and not self.running)

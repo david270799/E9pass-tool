@@ -149,11 +149,14 @@ class ClientPage(QWidget):
         lay.addLayout(thumbs)
         # отметки — на главном экране карточка клиента станет красной
         flags = hbox(spacing=16)
-        for key, text, tip in (("bad_photo", "📷 Плохое фото", "Плохое качество фото ID — на главном экране "
-                                                                 "карточка в красной рамке"),
-                               ("not_registered", "🚫 Не зарег.", "Клиент не зарегистрирован — на главном экране "
-                                                                  "у карточки оранжевый уголок «!»")):
+        for key, icon, text, tip in (
+                ("bad_photo", "flag_photo.png", "Плохое фото",
+                 "Плохое качество фото ID — на главном экране карточка в красной рамке"),
+                ("not_registered", "flag_unregistered.png", "Не зарег.",
+                 "Клиент не зарегистрирован — на главном экране у карточки оранжевый уголок «!»")):
             cb = QCheckBox(text)
+            cb.setIcon(QIcon(str(config.assets_dir() / icon)))  # контурный значок, как у кнопок (не эмодзи)
+            cb.setIconSize(QSize(18, 18))
             cb.setChecked(bool(getattr(c, key)))
             cb.setToolTip(tip)
             cb.toggled.connect(lambda on, k=key: self.set_flag(k, on))

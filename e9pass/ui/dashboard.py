@@ -64,12 +64,15 @@ class ClientCard(QFrame):
         warn_icon.setStyleSheet(f"color:{theme.ACCENT};font-size:16px;")
         warn_icon.setCursor(Qt.WhatsThisCursor)
         warn_icon.setToolTip("Проверьте:\n• " + "\n• ".join(client.warnings) if client.warnings else "")
-        warn_icon.setVisible(bool(client.warnings))
+        # скрываем, а не setVisible(True): виджет без родителя показался бы маленьким окном
+        if not client.warnings:
+            warn_icon.hide()
         # синхронизация: 🌐 — клиент есть на всех компьютерах, 🖥 — только на этом
         sync_icon = QLabel("🌐" if where and where[0] == "all" else "🖥")
         sync_icon.setStyleSheet("font-size:15px;")
         sync_icon.setToolTip(where[1] if where else "")
-        sync_icon.setVisible(where is not None)
+        if where is None:
+            sync_icon.hide()
         top = hbox(self.check, sync_icon, name, None, warn_icon, StageButton(client.stage, self.set_stage), rm,
                    spacing=8)
         arc = label(client.arc_number or "—", mono=True)

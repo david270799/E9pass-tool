@@ -72,7 +72,9 @@ class QueueRow(QFrame):
         keep = remove.sizePolicy()
         keep.setRetainSizeWhenHidden(True)  # строка не сжимается, пока кнопки нет
         remove.setSizePolicy(keep)
-        remove.setVisible(status != "обработка")
+        # скрываем, а не setVisible(True): виджет без родителя показался бы маленьким окном
+        if status == "обработка":
+            remove.hide()
         top = hbox(self.pill, name, remove, spacing=8)
         top.setStretch(1, 1)
         self.setLayout(vbox(top, detail, spacing=3, margins=(10, 6, 6, 6)))
