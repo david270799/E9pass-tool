@@ -128,3 +128,31 @@ def test_inbox_contract_of_other_client_is_reported(tmp_path, monkeypatch):
     problems = services.check_inbox(db, cid, services.inbox_files(inbox), engine=NoOcr())
     assert len(problems) == 3 and "ФИО" in problems[0] and "дата рождения" in problems[1] and "телефон" in problems[2]
     assert (inbox / "dogovor.pdf").exists()                         # проверка ничего не забирает
+
+
+def test_take_can_be_undone(tmp_path, monkeypatch):
+    db, cid = _client(tmp_path, monkeypatch, full_name="KARIMOV JASUR BAKHTIYOR UGLI", arc_number="900101-5123456",
+                      birth_date="900101")
+    inbox = tmp_path / "inbox"
+    inbox.mkdir()
+    make_contract(inbox / "dogovor.pdf")
+    original = (inbox / "dogovor.pdf").read_bytes()
+    (inbox / "nhis.pdf").write_bytes(b"%PDF-1.4 x")
+    ids, _left = services.take_from_inbox(db, cid, services.inbox_files(inbox), engine=NoOcr())
+    assert len(ids) == 2 and services.inbox_files(inbox) == [] and db.client(cid).phone == "010-1234-5678"
+    assert services.last_take(db, cid)
+    back = services.undo_take(db, cid)
+    assert sorted(back) == ["dogovor.pdf", "nhis.pdf"]
+    assert (inbox / "dogovor.pdf").read_bytes() == original                # файл вернулся как был
+    assert db.documents(cid) == [] and db.client(cid).phone == "" and db.client(cid).email == ""
+    assert services.last_take(db, cid) is None
+
+
+def test_missing_documents_removed(tmp_path, monkeypatch):
+    db, cid = _client(tmp_path, monkeypatch, full_name="KARIMOV JASUR")
+    f = db.client(cid).folder / "a.pdf"
+    f.write_bytes(b"%PDF")
+    db.add_document(cid, "insurance", f, original_name="a.pdf")
+    db.add_document(cid, "insurance", db.client(cid).folder / "gone.pdf", original_name="gone.pdf")
+    assert services.remove_missing_documents(db, cid) == ["gone.pdf"]
+    assert [d.path.name for d in db.documents(cid)] == ["a.pdf"]

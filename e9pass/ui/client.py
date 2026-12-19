@@ -40,6 +40,10 @@ class ClientPage(QWidget):
         self.btn_report = button("Отчет OCR", on_click=self.ocr_report)
         self.btn_report.setToolTip("Строки, которые увидел OCR, и что из них взято — чтобы отправить разработчику")
         self.btn_take = button("⤓ Забрать", on_click=self.take_documents)
+        self.btn_undo = button("↶ Отменить", on_click=self.undo_take)
+        self.btn_undo.setToolTip("Отменить последний «Забрать»: файлы вернутся в общую папку, "
+                                 "документы и данные карточки — как были до нажатия")
+        self.btn_undo.hide()
         self.btn_take.setToolTip("Забрать все файлы из общей папки (Настройки) в этого клиента: они перемещаются, "
                                  "договор проверяется — тот ли это клиент")
         self.btn_master = button("Собрать Master-PDF", primary=True, on_click=self.build_master)
@@ -50,7 +54,7 @@ class ClientPage(QWidget):
         name_row = hbox(self.name, self.badge_host, spacing=14)
         name_row.setStretch(0, 1)
         header = vbox(hbox(back, self.crumb, None, self.btn_delete, self.btn_report, self.btn_folder, self.btn_take,
-                           self.btn_master, spacing=10), name_row, spacing=6)
+                           self.btn_undo, self.btn_master, spacing=10), name_row, spacing=6)
 
         # --- профиль
         self.profile = frame("panel")
@@ -73,7 +77,11 @@ class ClientPage(QWidget):
         self.btn_recheck = button("Определить заново", small=True, on_click=self.recheck)
         self.btn_recheck.setToolTip("Еще раз: тип файла, пароль (дата рождения), тип документа по маске и OCR")
         self.busy = BusyBar()
-        self.docs_panel.setLayout(vbox(hbox(self.docs_title, None, self.btn_recheck),
+        # файлы, которых больше нет на диске (перенесли / удалили вручную) — убрать из списка одним нажатием
+        self.btn_missing = button("", small=True, on_click=self.remove_missing)
+        self.btn_missing.setStyleSheet(f"QPushButton{{border-color:{theme.ACCENT};color:{theme.ACCENT};}}")
+        self.btn_missing.hide()
+        self.docs_panel.setLayout(vbox(hbox(self.docs_title, None, self.btn_missing, self.btn_recheck),
                                        self.busy, docs_scroll, drop, spacing=10, margins=(18, 16, 18, 16)))
         # --- очередь Master-PDF
         self.queue_panel = frame("panel")
@@ -213,6 +221,11 @@ class ClientPage(QWidget):
         rules = db.rules()
         names = {r.code: r.doc_name for r in rules}
         self.docs_title.setText(f"ДОКУМЕНТЫ КЛИЕНТА · {len(docs)}")
+        missing = sum(1 for d in docs if not d.path.exists())
+        self.btn_missing.setText(f"Убрать отсутствующие ({missing})")
+        self.btn_missing.setToolTip("Файлов этих документов больше нет в папке клиента — убрать их из списка")
+        self.btn_missing.setVisible(bool(missing))
+        self.btn_undo.setVisible(services.last_take(db, c.id) is not None)
         for d in docs:
             row = QFrame()
             row.setObjectName("DocRow")
@@ -418,6 +431,24 @@ class ClientPage(QWidget):
         self.busy.set_text(text)
         self.state.busy_changed.emit(text)
 
+    def remove_missing(self):
+        gone = services.remove_missing_documents(self.state.db, self.client_id)
+        self.state.data_changed.emit()
+        self.state.busy_changed.emit(f"Убрано из списка: {len(gone)}")
+
+    def undo_take(self):
+        info = services.last_take(self.state.db, self.client_id)
+        if not info:
+            return
+        if QMessageBox.question(self, "Отменить «Забрать»",
+                                f"Отменить «Забрать» ({info.get('time', '')}, файлов: {len(info['files'])})?\n\n"
+                                "Файлы вернутся в общую папку, добавленные документы уберутся, данные карточки "
+                                "станут как до нажатия.") != QMessageBox.Yes:
+            return
+        back = services.undo_take(self.state.db, self.client_id)
+        self.state.data_changed.emit()
+        self.state.busy_changed.emit(f"Отменено: в общую папку возвращено файлов — {len(back)}")
+
     def recheck(self):
         self._busy("Определяю документы заново…")
         run_task(services.recheck_documents, self.state.db, self.client_id, on_progress=self._progress,
@@ -474,7 +505,7 @@ class ClientPage(QWidget):
             self._idle()
             self.state.data_changed.emit()
             ids, left = res
-            self.state.busy_changed.emit(f"Забрано файлов: {len(ids)}")
+            self.state.busy_changed.emit(f"Забрано файлов: {len(ids)} · не тот клиент — «↶ Отменить»")
             if left:
                 QMessageBox.warning(self, "Забрать документы", f"Забрано файлов: {len(ids)}\n\nНе удалось убрать "
                                     "из общей папки (файл открыт?) — удалите вручную:\n• " + "\n• ".join(left))

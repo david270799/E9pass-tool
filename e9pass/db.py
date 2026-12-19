@@ -31,7 +31,8 @@ CREATE TABLE IF NOT EXISTS clients (
     email TEXT DEFAULT '',
     stage TEXT DEFAULT 'received',       -- received / progress / done — этап работы с клиентом
     bad_photo INTEGER DEFAULT 0,         -- отметка «плохое качество фото» (карточка красная)
-    not_registered INTEGER DEFAULT 0,    -- отметка «не зарегистрирован» (карточка красная)
+    not_registered INTEGER DEFAULT 0,    -- отметка «не зарегистрирован» (уголок «!»)
+    position INTEGER DEFAULT 0,          -- место в списке месяца (перетаскивание карточек); 0 — по порядку добавления
     uid TEXT DEFAULT '',                 -- постоянный id для синхронизации между компьютерами
     field_times TEXT DEFAULT '{}',       -- JSON {поле: [время UTC, компьютер]} — какое изменение новее
     created_at TEXT DEFAULT CURRENT_TIMESTAMP
@@ -100,7 +101,7 @@ DEFAULT_RULES = DEFAULT_RULES + NEW_RULES_V2 + [
 
 CLIENT_FIELDS = ("full_name", "arc_number", "birth_date", "nationality", "registered_address",
                  "bank_name", "account_number", "folder_path", "status", "source_archive",
-                 "master_pdf", "printed", "phone", "email", "stage", "bad_photo", "not_registered")
+                 "master_pdf", "printed", "phone", "email", "stage", "bad_photo", "not_registered", "position")
 
 # Поля, которые синхронизируются между компьютерами (пути к файлам у каждого компьютера свои)
 SYNC_FIELDS = tuple(f for f in CLIENT_FIELDS if f not in ("folder_path", "master_pdf")) + ("batch_period", "warnings")
@@ -140,6 +141,7 @@ class Client:
     field_times: str = "{}"
     bad_photo: int = 0
     not_registered: int = 0
+    position: int = 0
 
     @property
     def folder(self) -> Path:
@@ -191,7 +193,8 @@ class Database:
             if "stage" not in cols:
                 c.execute(f"ALTER TABLE clients ADD COLUMN stage TEXT DEFAULT '{STAGE_RECEIVED}'")
             for col, typ in (("uid", "TEXT DEFAULT ''"), ("field_times", "TEXT DEFAULT '{}'"),
-                             ("bad_photo", "INTEGER DEFAULT 0"), ("not_registered", "INTEGER DEFAULT 0")):
+                             ("bad_photo", "INTEGER DEFAULT 0"), ("not_registered", "INTEGER DEFAULT 0"),
+                             ("position", "INTEGER DEFAULT 0")):
                 if col not in cols:
                     c.execute(f"ALTER TABLE clients ADD COLUMN {col} {typ}")
             doc_cols = {r[1] for r in c.execute("PRAGMA table_info(client_documents)")}
@@ -245,7 +248,7 @@ class Database:
         d = dict(row)
         d["warnings"] = json.loads(d.get("warnings") or "[]")
         # отметки — числа 0/1: в базах, обновленных версией 0.2.30–0.2.31, колонки текстовые и «0» = строка
-        for k in ("bad_photo", "not_registered", "printed"):
+        for k in ("bad_photo", "not_registered", "printed", "position"):
             try:
                 d[k] = int(d.get(k) or 0)
             except (TypeError, ValueError):
@@ -259,8 +262,15 @@ class Database:
 
     def clients(self, period: str) -> List[Client]:
         with self.conn() as c:
-            rows = c.execute("SELECT * FROM clients WHERE batch_period=? ORDER BY id", (period,))
+            # перетащенные вручную — по своему месту, остальные (новые) — после них, по порядку добавления
+            rows = c.execute("SELECT * FROM clients WHERE batch_period=? ORDER BY CASE WHEN CAST(position AS INTEGER) > 0"
+                             " THEN 0 ELSE 1 END, CAST(position AS INTEGER), id", (period,))
             return [self._client(r) for r in rows]
+
+    def set_order(self, client_ids: List[int]):
+        """Порядок карточек месяца после перетаскивания: 1, 2, 3…"""
+        for i, cid in enumerate(client_ids, start=1):
+            self.update_client(cid, position=i)
 
     def all_clients(self) -> List[Client]:
         with self.conn() as c:

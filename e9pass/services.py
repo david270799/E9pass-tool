@@ -691,11 +691,17 @@ def check_inbox(db: Database, client_id: int, files: List[Path], engine: Optiona
 
 def take_from_inbox(db: Database, client_id: int, files: List[Path], engine: Optional[OcrEngine] = None,
                     progress: Progress = _noop) -> Tuple[List[int], List[str]]:
-    """Забрать файлы из общей папки: добавить клиенту и удалить из папки (перемещение, не копия).
-    Пустые телефон / e-mail клиента заполняются из его договора. → (id документов, что не удалось удалить)."""
+    """Забрать файлы из общей папки: добавить клиенту и убрать из папки (перемещение, не копия).
+    Пустые телефон / e-mail клиента заполняются из его договора. Последний «Забрать» можно отменить
+    (undo_take): исходные файлы хранятся отдельно до следующего забора. → (id документов, что не удалось убрать)."""
+    import json
+    from datetime import datetime
     from . import contracts
+    from .db import SYNC_FIELDS
 
     client = db.client(client_id)
+    before = {f: getattr(client, f) for f in SYNC_FIELDS if f != "batch_period"}
+    max_doc = max((d.id for d in db.documents(client_id)), default=0)
     for f in files:
         data = contracts.contract_in_file(f, engine) if f.suffix.lower() == ".pdf" else None
         if data:
@@ -704,13 +710,76 @@ def take_from_inbox(db: Database, client_id: int, files: List[Path], engine: Opt
                 set_client_fields(db, client_id, **empty)
             break
     ids = add_documents(db, client_id, files, engine, progress)
-    left = []
+    undo_dir = _undo_dir(client_id)
+    shutil.rmtree(undo_dir, ignore_errors=True)
+    undo_dir.mkdir(parents=True)
+    left, moved = [], []
     for f in files:
-        try:
-            f.unlink()
+        try:  # исходный файл — в сторону: «Отменить» вернет его в общую папку как был
+            shutil.move(str(f), str(undo_dir / f.name))
+            moved.append(f.name)
         except OSError:
             left.append(f.name)
+    db.set_meta(f"take:{client_id}", json.dumps({
+        "inbox": str(Path(files[0]).parent) if files else "", "files": moved, "max_doc_id": max_doc,
+        "fields": before, "time": datetime.now().strftime("%H:%M")}, ensure_ascii=False))
     return ids, left
+
+
+def _undo_dir(client_id: int) -> Path:
+    return config.data_dir() / "undo_take" / str(client_id)
+
+
+def last_take(db: Database, client_id: int) -> Optional[dict]:
+    """Что можно отменить: последний «Забрать» этого клиента (None — нечего)."""
+    import json
+    try:
+        info = json.loads(db.meta(f"take:{client_id}", "") or "null")
+    except ValueError:
+        return None
+    return info if info and _undo_dir(client_id).exists() else None
+
+
+def undo_take(db: Database, client_id: int) -> List[str]:
+    """Отменить последний «Забрать»: файлы обратно в общую папку, добавленные документы (и сделанный из них
+    лист А4) убираются, данные карточки — как были до нажатия. → имена возвращенных файлов."""
+    info = last_take(db, client_id)
+    if not info:
+        return []
+    client = db.client(client_id)
+    root = client.folder.resolve()
+    for d in db.documents(client_id):
+        if d.id > info["max_doc_id"]:
+            try:
+                if d.path.exists() and root in d.path.resolve().parents:
+                    d.path.unlink()
+            except OSError:
+                pass
+            db.delete_document(d.id)
+    fields = {k: v for k, v in info["fields"].items() if getattr(client, k, None) != v}
+    if fields:
+        db.update_client(client_id, **fields)
+    inbox = Path(info["inbox"])
+    inbox.mkdir(parents=True, exist_ok=True)
+    back = []
+    for name in info["files"]:
+        src = _undo_dir(client_id) / name
+        if src.exists():
+            shutil.move(str(src), str(_unique(inbox / name)))
+            back.append(name)
+    shutil.rmtree(_undo_dir(client_id), ignore_errors=True)
+    db.set_meta(f"take:{client_id}", "")
+    return back
+
+
+def remove_missing_documents(db: Database, client_id: int) -> List[str]:
+    """Убрать из списка документы, файлов которых больше нет (перенесли или удалили вручную)."""
+    gone = [d for d in db.documents(client_id) if not d.path.exists()]
+    for d in gone:
+        db.delete_document(d.id)
+    if gone:
+        _refresh_status(db, client_id)
+    return [d.path.name for d in gone]
 
 
 @dataclass

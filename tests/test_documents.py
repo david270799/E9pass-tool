@@ -316,3 +316,14 @@ def test_flags_work_on_database_from_old_version(tmp_path):
     fresh = Database(tmp_path / "older.sqlite3")               # совсем старая база без колонок
     cid = fresh.add_client("2026-11", full_name="X")
     assert fresh.client(cid).bad_photo == 0
+
+
+def test_card_order_after_drag(env):
+    db, cid, _ = env
+    a = cid
+    b = db.add_client("2026-08", full_name="B")
+    c = db.add_client("2026-08", full_name="C")
+    assert [x.id for x in db.clients("2026-08")] == [a, b, c]
+    db.set_order([c, a, b])                     # C перетащили наверх
+    d = db.add_client("2026-08", full_name="D")  # новый — в конец
+    assert [x.id for x in db.clients("2026-08")] == [c, a, b, d]

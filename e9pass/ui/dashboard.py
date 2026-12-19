@@ -4,7 +4,7 @@ import re
 from pathlib import Path
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QLabel, QFileDialog, QFrame, QGridLayout, QLineEdit, QMessageBox,
+from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QLabel, QFileDialog, QFrame, QGridLayout, QLineEdit, QMessageBox,
                                QProgressBar, QScrollArea, QWidget)
 
 from .. import services
@@ -25,15 +25,20 @@ def local_date(utc_text: str, with_time: bool = False) -> str:
     return dt.strftime("%Y-%m-%d %H:%M" if with_time else "%Y-%m-%d")
 
 
+CARD_MIME = "application/x-e9pay-client"  # перетаскивание карточки на другое место
 FLAG_RED = "#E5484D"    # плохое качество фото
 FLAG_ORANGE = "#F59E0B"  # не зарегистрирован (уголок «!»)
 
 
 class ClientCard(QFrame):
     def __init__(self, state, client, docs, rule_names, selected=False, on_select=None, copies=(), where=None,
-                 selecting=None):
+                 selecting=None, on_drop=None):
         super().__init__()
         self.state, self.client_id = state, client.id
+        self.on_drop = on_drop          # перетащили другую карточку на эту — встать на ее место
+        self._press = None
+        self._dragged = False
+        self.setAcceptDrops(on_drop is not None)
         self.selecting = selecting or (lambda: False)  # идет выбор галочками — нажатие выбирает, а не открывает
         self.setProperty("card", True)
         self.flags = (bool(client.bad_photo), bool(client.not_registered))
@@ -138,7 +143,53 @@ class ClientCard(QFrame):
             self.corner.move(self.width() - self.corner.width(), 0)
             self.corner.raise_()
 
+    def mousePressEvent(self, e):
+        if e.button() == Qt.LeftButton:
+            self._press, self._dragged = e.position().toPoint(), False
+        super().mousePressEvent(e)
+
+    def mouseMoveEvent(self, e):
+        # зажал карточку и потянул — перетаскивание на другое место в списке
+        if (self._press is None or not (e.buttons() & Qt.LeftButton) or self.on_drop is None
+                or (e.position().toPoint() - self._press).manhattanLength() < QApplication.startDragDistance()):
+            return
+        from PySide6.QtCore import QMimeData
+        from PySide6.QtGui import QDrag
+        self._dragged, self._press = True, None
+        mime = QMimeData()
+        mime.setData(CARD_MIME, str(self.client_id).encode())
+        drag = QDrag(self)
+        drag.setMimeData(mime)
+        pm = self.grab()
+        drag.setPixmap(pm.scaledToWidth(min(pm.width(), 320), Qt.SmoothTransformation))
+        drag.setHotSpot(e.position().toPoint() * (min(pm.width(), 320) / max(pm.width(), 1)))
+        drag.exec(Qt.MoveAction)
+
+    def _drag_id(self, e):
+        if not e.mimeData().hasFormat(CARD_MIME):
+            return None
+        cid = int(bytes(e.mimeData().data(CARD_MIME)).decode())
+        return cid if cid != self.client_id else None
+
+    def dragEnterEvent(self, e):
+        if self._drag_id(e) is not None:
+            e.acceptProposedAction()
+            self.setStyleSheet(f"QFrame[card='true']{{border:2px dashed {theme.ACCENT};}}")
+
+    def dragLeaveEvent(self, e):
+        self._frame(self.check.isChecked())
+
+    def dropEvent(self, e):
+        cid = self._drag_id(e)
+        self._frame(self.check.isChecked())
+        if cid is not None:
+            e.acceptProposedAction()
+            self.on_drop(cid, self.client_id)
+
     def mouseReleaseEvent(self, e):
+        if self._dragged:  # это было перетаскивание, а не нажатие
+            self._dragged = False
+            return
         if self.selecting():
             self.check.toggle()  # выбор начат: нажатие по карточке отмечает / снимает, а не открывает
             return
@@ -329,6 +380,17 @@ class DashboardPage(QWidget):
         if go is not None and box.clickedButton() == go:
             self.state.set_period(target)
 
+    def move_card(self, moved_id: int, target_id: int):
+        """Карточку перетащили на другую: она встает на ее место, остальные сдвигаются."""
+        order = [c.id for c in self.state.db.clients(self.state.period)]
+        if moved_id not in order or target_id not in order:
+            return
+        target_pos = order.index(target_id)
+        order.remove(moved_id)
+        order.insert(target_pos, moved_id)
+        self.state.db.set_order(order)
+        self.refresh()
+
     def clear_selection(self):
         self.selected.clear()
         self.refresh()
@@ -408,7 +470,8 @@ class DashboardPage(QWidget):
             copies = sorted(arc_periods.get(re.sub(r"\D", "", c.arc_number or ""), set()) - {p})
             self.grid.addWidget(ClientCard(self.state, c, db.documents(c.id), names, c.id in self.selected,
                                            self._toggle, copies, self._where(c, presence, pcs),
-                                           selecting=lambda: bool(self.selected)), i // 3, i % 3)
+                                           selecting=lambda: bool(self.selected), on_drop=self.move_card),
+                                i // 3, i % 3)
         for col in range(3):
             self.grid.setColumnStretch(col, 1)
         self.empty.setVisible(not clients)
