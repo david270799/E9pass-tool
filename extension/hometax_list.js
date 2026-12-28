@@ -20,7 +20,7 @@
   const TAX = FRAME + "UTERNAAZ0Z31_wframe";             // окно «신고내역 조회»
   const HOME = FRAME + "iLinkFrame_info_link_a2";        // второй блок на главной
 
-  let running = false, stop = false, panel = null, firstDocument = true;
+  let running = false, stop = false, client = null, panel = null, firstDocument = true;
   const done = new Map();                       // имя → строка сайта: что уже сохранено в этой выгрузке
   let files = [];                               // что лежит в общей папке
 
@@ -104,6 +104,7 @@
 
   // Все документы раздела. row: {name, key — содержимое строки, open, year — для 지급명세서}
   // В 지급명세서 одна строка — это окно с одним или несколькими документами; номер (25, 25-1, 25-2) сквозной за год.
+  const moved = () => client !== null && !(R.on("hometax") && R.route.id === client);   // маршрут ушел дальше
   const counts = new Map();                     // строка → сколько в ней документов
   async function documents(stage, rows) {
     const used = {}, broken = new Set();
@@ -114,6 +115,7 @@
         const name = year ? year + (n > 1 ? `-${n - 1}` : "") : fixed;
         const mark = `${key}#${pick}`;
         total++;
+        if (moved()) stop = true;
         if (stop) { line(stage, name, "не начато"); continue; }
         if (broken.has(year)) { line(stage, name, `после ${year}`, "bad"); continue; }   // номер пока неизвестен
         if (done.has(name + ".pdf")) {
@@ -394,10 +396,12 @@
     if (old.length) {
       return say(`В общей папке уже лежат: ${old.join(", ")}.\nСначала заберите их к клиенту («Забрать») или уберите — иначе документы двух людей смешаются.`);
     }
+    client = R.on("hometax") ? R.route.id : null;
     running = true; stop = false; button(); say("");
     const failed = [], notes = [];
     for (const s of chosen) { s.docs.textContent = ""; status(s, "ждет"); }
     for (const s of chosen) {
+      if (moved()) stop = true;
       if (stop) { status(s, "не начато"); failed.push(s); continue; }
       status(s, "идет…", "warn");
       try {
@@ -472,9 +476,11 @@
     while (R.on("hometax")) {
       await R.gate();
       result = null;
+      await R.flag("began");
       await run();
       if (!R.on("hometax")) return;
       if (result && !result.failed) {
+        if (result.notes.some((n) => /вручную/.test(n))) await R.flag("partial");   // на сайте есть еще: это не «Собрано»
         if (result.notes.length) await R.need(`${result.notes.join("\n")}`, ["Понятно, дальше"]);
         return R.next();
       }

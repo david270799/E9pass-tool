@@ -98,7 +98,7 @@
       if (st && st.done) {
         await send({ t: "stop" });
         if (!st.saved) return fail(new Error(`PDF скачан в «Загрузки», но в общую папку не попал: ${st.why}`));
-        say("✓ Сделано: nhis.pdf в общей папке. В E9pay нажмите «Забрать».", "ok");
+        say(R.on("nhis") ? "✓ Сделано: страховка скачана." : "✓ Сделано: nhis.pdf в общей папке. В E9pay нажмите «Забрать».", "ok");
         return R.on("nhis") ? R.next() : undefined;
       }
     }

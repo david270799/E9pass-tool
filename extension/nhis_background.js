@@ -6,14 +6,15 @@ const NHIS = "https://www.nhis.or.kr/*";
 async function nhisHandle(msg, tab) {
   const job = await nhisLoad();
   if (msg.t === "start") {
-    const f = await ask("/nhis/folder");
+    const client = await routeClient("nhis");
+    const f = await ask("/nhis/folder?" + client);
     if (!f) return { error: (await ask("/ping")) ? "Эта версия E9pay еще не умеет страховку — обновите программу." : "Программа E9pay не запущена — откройте ее и нажмите еще раз." };
     if (!f.folder) return { error: "В E9pay не выбрана общая папка документов: Ещё → Типы документов." };
     if (f.leftovers.length) return { error: `В общей папке уже лежит ${f.leftovers.join(", ")}. Сначала заберите его к клиенту («Забрать»).` };
     // справка открывается в новом окне и скачивается сама: разрешаем это только для nhis.or.kr
     await chrome.contentSettings.popups.set({ primaryPattern: NHIS, setting: "allow" });
     await chrome.contentSettings.automaticDownloads.set({ primaryPattern: NHIS, setting: "allow" });
-    await nhisSave({ tab, step: "search", windows: [], download: null, done: false, at: Date.now() });
+    await nhisSave({ client, tab, step: "search", windows: [], download: null, done: false, at: Date.now() });
     return { ok: true };
   }
   if (!job || job.tab !== tab) return {};
@@ -53,7 +54,7 @@ const nhisFinish = (id) => inOrder(async () => {
   if (!job || job.done || job.download !== id) return;
   const [d] = await chrome.downloads.search({ id });
   if (!d || d.state === "in_progress") return;
-  const r = d.state === "complete" ? await ask("/nhis/collect?path=" + encodeURIComponent(d.filename)) : null;
+  const r = d.state === "complete" ? await ask(`/nhis/collect?path=${encodeURIComponent(d.filename)}&${job.client || ""}`) : null;
   job.done = true;
   job.saved = !!(r && r.ok);
   job.why = d.state !== "complete" ? "загрузка прервана" : "файл не удалось переложить — перетащите его в клиента вручную";

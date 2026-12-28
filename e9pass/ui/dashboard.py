@@ -251,16 +251,18 @@ class DashboardPage(QWidget):
         self.t_clients = stat_tile("0", "клиентов в периоде")
         self.t_received = stat_tile("0", "получено")
         self.t_progress = stat_tile("0", "в процессе")
+        self.t_collected = stat_tile("0", "собрано")
         self.t_done = stat_tile("0", "готово")
-        for t, stage in ((self.t_received, "received"), (self.t_progress, "progress"), (self.t_done, "done")):
+        for t, stage in ((self.t_received, "received"), (self.t_progress, "progress"),
+                         (self.t_collected, "collected"), (self.t_done, "done")):
             t.value_label.setStyleSheet(f"font-size:28px;font-weight:800;color:{STAGE_COLOR[stage]};")
         tiles = QGridLayout()
         tiles.setSpacing(14)
         tiles.addWidget(drop, 0, 0)
-        for i, t in enumerate((self.t_clients, self.t_received, self.t_progress, self.t_done), start=1):
+        for i, t in enumerate((self.t_clients, self.t_received, self.t_progress, self.t_collected, self.t_done), start=1):
             tiles.addWidget(t, 0, i)
         tiles.setColumnStretch(0, 3)
-        for i in range(1, 5):
+        for i in range(1, 6):
             tiles.setColumnStretch(i, 2)
 
         # полоса прогресса приемки
@@ -279,7 +281,7 @@ class DashboardPage(QWidget):
         self.filter_group = QButtonGroup(self)
         self.filter_buttons = {}
         filters = hbox(spacing=8)
-        for key in ("all", "received", "progress", "done", "warn"):
+        for key in ("all", "received", "progress", "collected", "done", "warn"):
             b = button("", chip=True)
             b.setCheckable(True)
             b.clicked.connect(lambda _=False, k=key: self._set_filter(k))
@@ -438,13 +440,15 @@ class DashboardPage(QWidget):
         db = self.state.db
         clients = db.clients(p)
         groups = {"all": clients, "warn": [c for c in clients if c.warnings or c.bad_photo or c.not_registered]}
-        for stage in ("received", "progress", "done"):
+        for stage in ("received", "progress", "collected", "done"):
             groups[stage] = [c for c in clients if c.stage == stage]
         self.t_clients.value_label.setText(str(len(clients)))
         self.t_received.value_label.setText(str(len(groups["received"])))
         self.t_progress.value_label.setText(str(len(groups["progress"])))
+        self.t_collected.value_label.setText(str(len(groups["collected"])))
         self.t_done.value_label.setText(str(len(groups["done"])))
-        for key, text in (("all", "Все"), ("received", "Получен"), ("progress", "В процессе"), ("done", "Готово"),
+        for key, text in (("all", "Все"), ("received", "Получен"), ("progress", "В процессе"),
+                          ("collected", "Собрано"), ("done", "Готово"),
                           ("warn", "⚠ Замечания")):
             self.filter_buttons[key].setText(f"{text} · {len(groups[key])}")
         shown = groups.get(self.filter, clients)

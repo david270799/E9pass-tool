@@ -74,7 +74,7 @@
         .steps{display:flex;gap:5px;margin-top:8px} button{font:inherit;cursor:pointer;border-radius:8px}
         .st{flex:1;border:0;padding:5px 4px;background:#2a2a2a;color:#9a9a9a} .st:hover{color:#fff} .st.was{color:#3DDC84} .st.now{background:#F5C518;color:#121212;font-weight:700}
         .small{background:transparent;color:#cfcfcf;border:1px solid #555;padding:4px 10px} .small:hover{border-color:#F5C518;color:#F5C518}
-        .ask{margin-top:9px;font-size:14px;white-space:pre-line} .ask b{display:block;color:#F5C518} .done .ask b{color:#3DDC84;font-size:17px}
+        .ask{margin-top:9px;font-size:14px;white-space:pre-line} .ask b{display:block;color:#F5C518} .done .ask b{color:#3DDC84;font-size:17px} .done .ask.warn b{color:#F5C518} button:disabled{opacity:.55;cursor:default}
         .pill{position:fixed;right:20px;top:10px;z-index:2147483000;padding:8px 14px;background:#181818;color:#F5C518;border:1px solid #F5C518;
           border-radius:20px;font:700 13px "Segoe UI","Malgun Gothic",sans-serif;box-shadow:0 4px 14px rgba(0,0,0,.35)} [hidden]{display:none!important}
         .name{cursor:move;user-select:none} .btns{display:flex;gap:8px;margin-top:8px;flex-wrap:wrap} .go{border:0;background:#F5C518;color:#121212;font-weight:700;padding:8px 14px}`));
@@ -112,10 +112,27 @@
     const kids = [top, steps];
     if (done) {
       const a = make("div", "ask");
-      const left = STEPS.filter((s) => skipped(s[0])).map((s) => s[1]);
-      a.append(make("b", "", left.length ? "✓ Готово, кроме пропущенного" : "✓ Все готово"), left.length ? `Пропущено: ${left.join(", ")}.\n` : "", "Документы в общей папке. В E9pay откройте клиента и нажмите «Забрать».\nПо кнопке «Понятно» выйду из Хомтакса и nhis.or.kr, чтобы следующий клиент начал с чистого входа. Вход сотрудника в RA останется.");
+      const left = STEPS.filter((s) => skipped(s[0])).map((s) => s[1]), res = route.result;
       const b = make("div", "btns");
-      b.append(button("Понятно", (e) => { e.target.disabled = true; e.target.textContent = "Выхожу…"; send({ t: "logout" }).then(() => refresh()); }, "go"));
+      const go = (text, next, cls) => button(text, (e) => {
+        b.querySelectorAll("button").forEach((x) => { x.disabled = true; });
+        e.target.textContent = "Минуту…";
+        send({ t: "logout", next }).then(() => { drawn = ""; refresh(); });
+      }, cls);
+      if (route.fail || (res && res.problems.length)) {
+        a.className = "ask warn";
+        a.append(make("b", "", "⚠ Проверьте"), route.fail || `Документов забрано: ${res.taken}.\n• ${res.problems.join("\n• ")}`);
+      } else {
+        a.append(make("b", "", route.flags.partial ? "Скачалось не все" : left.length ? "✓ Готово, кроме пропущенного" : "✓ Все готово"),
+          left.length ? `Пропущено: ${left.join(", ")}.\n` : "",
+          route.auto ? `Нажмите «Понятно»: документы сами уйдут в карточку клиента, а я выйду из Хомтакса и nhis.or.kr. Вход сотрудника в RA останется.${
+            route.flags.partial ? "\nСтатус останется «В процессе»." : ""}`
+            : "Документы в общей папке. В E9pay откройте клиента и нажмите «Забрать». По кнопке «Понятно» выйду из Хомтакса и nhis.or.kr.");
+      }
+      if (route.next) b.append(go(`Понятно, дальше: ${route.next.name || "следующий клиент"}`, true, "go"), go("Понятно, остановиться", false, "small"));
+      else b.append(go("Понятно", false, "go"));
+      if (route.next) a.append(`\nНеготовых клиентов осталось: ${route.next.left}.`);
+      else if (route.auto) a.append("\nНеготовых клиентов в этом месяце больше нет.");
       kids.push(a, b);
     } else if (route.paused) {
       const a = make("div", "ask");

@@ -29,7 +29,7 @@ CREATE TABLE IF NOT EXISTS clients (
     printed INTEGER DEFAULT 0,
     phone TEXT DEFAULT '',
     email TEXT DEFAULT '',
-    stage TEXT DEFAULT 'received',       -- received / progress / done — этап работы с клиентом
+    stage TEXT DEFAULT 'received',       -- received / progress / collected / done — этап работы с клиентом
     bad_photo INTEGER DEFAULT 0,         -- отметка «плохое качество фото» (карточка красная)
     not_registered INTEGER DEFAULT 0,    -- отметка «не зарегистрирован» (уголок «!»)
     position INTEGER DEFAULT 0,          -- место в списке месяца (перетаскивание карточек); 0 — по порядку добавления
@@ -112,8 +112,8 @@ def utc_now() -> str:
 
 
 # Этапы работы с клиентом: архив принят → идет работа (любые изменения) → экспортирован.
-STAGE_RECEIVED, STAGE_PROGRESS, STAGE_DONE = "received", "progress", "done"
-STAGES = (STAGE_RECEIVED, STAGE_PROGRESS, STAGE_DONE)
+STAGE_RECEIVED, STAGE_PROGRESS, STAGE_COLLECTED, STAGE_DONE = "received", "progress", "collected", "done"
+STAGES = (STAGE_RECEIVED, STAGE_PROGRESS, STAGE_COLLECTED, STAGE_DONE)
 
 
 @dataclass

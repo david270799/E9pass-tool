@@ -148,6 +148,7 @@ class MainWindow(QMainWindow):
         # синхронизация с другими компьютерами: при запуске, по кнопке «Обновить» и каждые 30 минут
         self.syncing = False
         self.state.sync_requested.connect(self.run_sync)
+        self.state.route_changed.connect(self.on_route_changed, Qt.QueuedConnection)   # сигнал — из чужого потока
         self.sync_timer = QTimer(self)
         self.sync_timer.timeout.connect(lambda: self.run_sync(False))
         self.sync_timer.start(30 * 60_000)
@@ -323,6 +324,10 @@ class MainWindow(QMainWindow):
         cur = self.stack.currentWidget()
         return next((k for k, p in self.pages.items() if p is cur), "dashboard")
 
+    def on_route_changed(self):
+        self.state.data_changed.emit()
+        self.state.busy_changed.emit("Маршрут в Chrome: документы клиента забраны")
+
     last_client = None                          # для расширения: кого предлагать первым
 
     def open_client(self, client_id: int):
@@ -405,7 +410,8 @@ def main():
     from .extension_dialog import temp_number
     from .state import inbox_folder
     win.bridge_port = browser_bridge.start(db, get_period=lambda: win.state.period, get_temp=temp_number,
-                                           get_inbox=inbox_folder, get_current=lambda: win.last_client)
+                                           get_inbox=inbox_folder, get_current=lambda: win.last_client,
+                                           on_change=win.state.route_changed.emit)
     sys.exit(app.exec())
 
 

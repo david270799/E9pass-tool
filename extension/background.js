@@ -29,12 +29,18 @@ const inOrder = (fn) => {
   return p;
 };
 
+// Идет маршрут — документы складываются в личную папку его клиента, а не в общую на весь офис
+async function routeClient(step) {
+  const { route } = await chrome.storage.session.get("route");
+  return route && route.step === step ? "client=" + route.id : "";
+}
+
 async function screenshot(tab, msg) {
   await chrome.windows.update(tab.windowId, { focused: true });
   await chrome.tabs.update(tab.id, { active: true });
   await new Promise((r) => setTimeout(r, 400));
   const url = await chrome.tabs.captureVisibleTab(tab.windowId, { format: "png" });
-  const r = await ask(`/hometax/screenshot?n=${msg.n}&replace=${msg.replace ? 1 : 0}`, await (await fetch(url)).blob());
+  const r = await ask(`/hometax/screenshot?n=${msg.n}&replace=${msg.replace ? 1 : 0}&${await routeClient("hometax")}`, await (await fetch(url)).blob());
   return { ok: !!(r && r.ok) };
 }
 
@@ -54,7 +60,7 @@ function acceptBatchQuestion() {
 
 async function handle(msg, sender) {
   const tab = sender.tab && sender.tab.id;
-  if (msg.t === "folder") return (await ask("/hometax/folder")) || { offline: true };
+  if (msg.t === "folder") return (await ask("/hometax/folder?" + (await routeClient("hometax")))) || { offline: true };
   if (msg.t === "focus") {                      // закончили — показать страницу с результатом
     await chrome.windows.update(sender.tab.windowId, { focused: true }).catch(() => {});
     return { ok: true };
@@ -62,7 +68,7 @@ async function handle(msg, sender) {
   if (msg.t === "screen") return screenshot(sender.tab, msg);
   if (msg.t === "start") {                      // сейчас будет открыт документ name
     await ask("/hometax/begin" + (msg.first ? "?first=1" : ""));
-    await save({ kind: msg.kind, name: msg.name, list: tab, tabs: [], main: null, stage: "open", pick: msg.pick || 0, count: null, revealAt: null, publicAt: null, batchAt: null, batchLoaded: false, shown: false, check: false, step: "жду окно" });
+    await save({ client: await routeClient("hometax"), kind: msg.kind, name: msg.name, list: tab, tabs: [], main: null, stage: "open", pick: msg.pick || 0, count: null, revealAt: null, publicAt: null, batchAt: null, batchLoaded: false, shown: false, check: false, step: "жду окно" });
     return { ok: true };
   }
   const job = await load();
@@ -70,7 +76,7 @@ async function handle(msg, sender) {
 
   if (tab === job.list) {
     if (msg.t === "poll") {
-      if (job.stage === "printed" && ((await ask("/hometax/saved?name=" + job.name)) || {}).saved) return { stage: "saved", check: job.check, count: job.count };
+      if (job.stage === "printed" && ((await ask(`/hometax/saved?name=${job.name}&${job.client || ""}`)) || {}).saved) return { stage: "saved", check: job.check, count: job.count };
       return { stage: job.stage, step: job.step, count: job.count };
     }
     if (msg.t === "end") {

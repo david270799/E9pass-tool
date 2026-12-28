@@ -89,7 +89,7 @@ def client_list(db: Database, period: Optional[str]) -> list:
     for p in periods:
         for c in db.clients(p):
             out.append({"id": c.id, "name": c.full_name, "arc": c.arc_number, "period": c.batch_period,
-                        "phone": c.phone, "email": c.email, "status": c.status})
+                        "phone": c.phone, "email": c.email, "status": c.status, "stage": c.stage})
     return out
 
 
@@ -99,6 +99,8 @@ class _Handler(BaseHTTPRequestHandler):
     get_temp = staticmethod(lambda: DEFAULT_TEMP_NUMBER)
     get_inbox = staticmethod(lambda: "")
     get_current = staticmethod(lambda: None)
+    on_change = staticmethod(lambda: None)      # данные клиента изменил маршрут — обновить окно программы
+    route_lock = threading.Lock()               # два нажатия «Понятно» не должны забирать дважды
     route_client = None                         # общий для всех запросов: ставит программа, забирает расширение
 
     def log_message(self, *_args):  # не пишем запросы в консоль
@@ -127,6 +129,28 @@ class _Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _folder(self, q):
+        """Куда складывать документы: маршрут (client=…) — в личную папку клиента, иначе — в общую. → (папка, личная ли)"""
+        from . import hometax
+        cid = q.get("client", [""])[0]
+        if cid.isdigit() and self.db.client(int(cid)):
+            return str(hometax.route_dir(int(cid))), True
+        return self.get_inbox(), False
+
+    def _route(self, action: str, q) -> Optional[dict]:
+        from . import services
+        cid = q.get("client", [""])[0]
+        if not cid.isdigit() or not self.db.client(int(cid)):
+            return None
+        if action == "next":
+            seen = [int(x) for x in q.get("seen", [""])[0].split(",") if x.isdigit()]
+            left = services.next_for_route(self.db, int(cid), seen)
+            return {"id": left[0].id if left else None, "name": left[0].full_name if left else "", "left": len(left)}
+        with self.route_lock:
+            result = services.finish_route(self.db, int(cid), q.get("partial", [""])[0] == "1", self.get_inbox())
+        self.on_change()
+        return result
+
     def do_OPTIONS(self):
         if not self._origin_ok():
             self.send_response(403)
@@ -154,6 +178,9 @@ class _Handler(BaseHTTPRequestHandler):
             elif url.path == "/route/take":  # «Открыть Chrome»: с каким клиентом начать (отдается один раз)
                 _Handler.route_client, cid = None, _Handler.route_client
                 self._send(200, {"id": cid})
+            elif url.path in ("/route/next", "/route/finish"):
+                result = self._route(url.path.rsplit("/", 1)[1], q)
+                self._send(200 if result else 404, result or {"error": "not found"})
             elif url.path == "/current":     # клиент, открытый сейчас в программе
                 self._send(200, {"id": self.get_current()})
             elif url.path.startswith("/client/"):
@@ -164,23 +191,26 @@ class _Handler(BaseHTTPRequestHandler):
                     self._send(200, form_data(c, self.get_temp()))
             elif url.path == "/hometax/folder":   # выгрузка Хомтакса: куда сохраняется и нет ли там старых файлов
                 from . import hometax
-                folder = self.get_inbox()
-                self._send(200, {"folder": folder, "leftovers": hometax.leftovers(folder) if folder else [],
+                folder, own = self._folder(q)
+                self._send(200, {"folder": folder, "leftovers": hometax.leftovers(folder) if folder and not own else [],
                                  "chrome": sys.platform != "win32" or hometax.is_running()})
             elif url.path == "/nhis/folder":      # страховка: общая папка и не лежит ли там прошлая справка
                 from . import hometax
-                folder = self.get_inbox()
-                self._send(200, {"folder": folder, "leftovers": hometax.insurance_leftovers(folder) if folder else []})
+                folder, own = self._folder(q)
+                self._send(200, {"folder": folder,
+                                 "leftovers": hometax.insurance_leftovers(folder) if folder and not own else []})
             elif url.path == "/nhis/collect":
                 from . import hometax
-                self._send(200, {"ok": hometax.collect_insurance(self.get_inbox(), q.get("path", [""])[0])})
+                folder, own = self._folder(q)
+                self._send(200, {"ok": hometax.collect_insurance(folder, q.get("path", [""])[0], own)})
             elif url.path == "/hometax/begin":
                 from . import hometax
                 hometax.begin(first=q.get("first", [""])[0] == "1")
                 self._send(200, {"ok": True})
             elif url.path == "/hometax/saved":
                 from . import hometax
-                self._send(200, {"saved": hometax.collect(self.get_inbox(), q.get("name", [""])[0])})
+                folder, own = self._folder(q)
+                self._send(200, {"saved": hometax.collect(folder, q.get("name", [""])[0], own)})
             else:
                 self._send(404, {"error": "unknown"})
         except Exception as e:  # noqa: BLE001
@@ -200,8 +230,9 @@ class _Handler(BaseHTTPRequestHandler):
             return
         from . import hometax
         q = parse_qs(url.query)
-        ok = hometax.save_screenshot(self.get_inbox(), q.get("n", [""])[0], self.rfile.read(size),
-                                     q.get("replace", ["0"])[0] == "1")
+        folder, own = self._folder(q)
+        ok = hometax.save_screenshot(folder, q.get("n", [""])[0], self.rfile.read(size),
+                                     own or q.get("replace", ["0"])[0] == "1")
         self._send(200, {"ok": ok})
 
 
@@ -209,13 +240,14 @@ _server: Optional[ThreadingHTTPServer] = None
 
 
 def start(db: Database, get_period=lambda: None, get_temp=lambda: DEFAULT_TEMP_NUMBER,
-          get_inbox=lambda: "", get_current=lambda: None) -> Optional[int]:
+          get_inbox=lambda: "", get_current=lambda: None, on_change=lambda: None) -> Optional[int]:
     """Запускает мост в фоне. Возвращает порт или None, если все порты заняты."""
     global _server
     handler = type("Handler", (_Handler,), {"db": db, "get_period": staticmethod(get_period),
                                             "get_temp": staticmethod(get_temp),
                                             "get_inbox": staticmethod(get_inbox),
-                                            "get_current": staticmethod(get_current)})
+                                            "get_current": staticmethod(get_current),
+                                            "on_change": staticmethod(on_change)})
     for port in PORTS:
         try:
             _server = ThreadingHTTPServer(("127.0.0.1", port), handler)

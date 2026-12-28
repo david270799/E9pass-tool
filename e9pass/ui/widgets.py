@@ -178,10 +178,11 @@ def badge(status: str, text: Optional[str] = None) -> QLabel:
 
 
 # Этапы клиента: свой цвет у каждого (порядок — как идет работа)
-STAGE_TEXT = {"received": "Получен", "progress": "В процессе", "done": "Готово"}
-STAGE_COLOR = {"received": "#F5C518", "progress": "#4DA3FF", "done": "#3DDC84"}
+STAGE_TEXT = {"received": "Получен", "progress": "В процессе", "collected": "Собрано", "done": "Готово"}
+STAGE_COLOR = {"received": "#F5C518", "progress": "#4DA3FF", "collected": "#C39BFF", "done": "#3DDC84"}
 STAGE_HINT = {"received": "архив принят, карточка создана",
               "progress": "идет работа: добавлены документы или изменены данные",
+              "collected": "документы Хомтакса и страховка получены, еще не экспортирован",
               "done": "экспортирован в ZIP"}
 
 

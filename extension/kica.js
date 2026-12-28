@@ -48,6 +48,10 @@
   const say = (text, ...more) => body.replaceChildren(make("div", "msg", text), ...more);
   const other = () => button("Выбрать другого клиента", choose, "link");
 
+  // Сначала неготовые: «Получен» и «В процессе», потом «Собрано», в конце «Готово»
+  const STAGE = { received: ["Получен", 0], progress: ["В процессе", 0], collected: ["Собрано", 1], done: ["Готово", 2] };
+  const rank = (c) => (STAGE[c.stage] || ["", 0])[1];
+
   async function choose() {
     const r = await send({ t: "clients" });
     if (!r || r.error) return say((r && r.error) || "Обновите страницу (F5).", button("Еще раз", choose));
@@ -55,14 +59,15 @@
     const draw = () => {
       const q = input.value.trim().toLowerCase();
       const found = r.clients.filter((c) => !q || (c.name || "").toLowerCase().includes(q) || (c.arc || "").includes(q))
-        .sort((a, b) => (b.id === r.current) - (a.id === r.current));     // открытый сейчас в E9pay — первым
+        .sort((a, b) => rank(a) - rank(b) || (b.id === r.current) - (a.id === r.current));   // среди равных открытый в E9pay — первым
       list.replaceChildren(...found.slice(0, 60).map((c) => {
         const b = button("", async () => {
           const res = await chrome.runtime.sendMessage({ app: "route", t: "start", id: c.id }).catch(() => null);
           if (!res || res.error) return say((res && res.error) || "Не получилось.", other());
           start();
         }, c.id === r.current ? "c now" : "c");
-        b.append(make("span", "", c.name || "без имени"), make("small", "", `${c.arc || "нет номера"}${c.id === r.current ? " · открыт в E9pay" : ""}`));
+        b.append(make("span", "", c.name || "без имени"), make("small", "", [STAGE[c.stage] && STAGE[c.stage][0], c.arc || "нет номера", c.id === r.current && "открыт в E9pay"].filter(Boolean).join(" · ")));
+        if (rank(c)) b.style.opacity = "0.6";
         return b;
       }));
     };

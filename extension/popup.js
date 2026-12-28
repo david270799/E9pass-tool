@@ -17,19 +17,22 @@ async function connect() {
 }
 
 const usedKey = (c) => `${c.arc || c.id}`;
+// Сначала неготовые: «Получен» и «В процессе», потом «Собрано», в конце «Готово»
+const STAGE = { received: ["Получен", 0], progress: ["В процессе", 0], collected: ["Собрано", 1], done: ["Готово", 2] };
+const rank = (c) => (STAGE[c.stage] || ["", 0])[1];
 
 function render() {
   const q = $("search").value.trim().toLowerCase();
   const shown = clients
     .filter((c) => !q || (c.name || "").toLowerCase().includes(q) || (c.arc || "").includes(q))
-    // уже использованные — вниз списка
-    .sort((a, b) => (used[usedKey(a)] ? 1 : 0) - (used[usedKey(b)] ? 1 : 0));
+    // готовые и уже использованные — вниз списка
+    .sort((a, b) => rank(a) - rank(b) || (used[usedKey(a)] ? 1 : 0) - (used[usedKey(b)] ? 1 : 0));
   $("list").innerHTML = shown.map((c) => {
     const u = used[usedKey(c)];
     return `
     <button class="c${u ? " used" : ""}" data-id="${c.id}" data-key="${esc(usedKey(c))}">
       <b>${u ? "✓ " : ""}${esc(c.name || "без имени")}</b>
-      <small>${esc(c.arc)} · ${esc(c.period)}${u ? " · использован " + esc(u) : ""}</small>
+      <small>${STAGE[c.stage] ? STAGE[c.stage][0] + " · " : ""}${esc(c.arc)} · ${esc(c.period)}${u ? " · использован " + esc(u) : ""}</small>
       ${c.phone && c.email ? "" : '<br><small class="warn">нет телефона или e-mail</small>'}
     </button>`;
   }).join("") || '<div id="status">Клиентов не найдено</div>';

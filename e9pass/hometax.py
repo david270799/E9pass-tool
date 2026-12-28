@@ -52,6 +52,13 @@ def staging_dir() -> Path:
     return path
 
 
+def route_dir(client_id: int) -> Path:
+    """Личная папка клиента на время маршрута: общая папка одна на офис, туда в это же время кладут другие."""
+    path = config.data_dir() / "route" / str(int(client_id))
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
 def _read(path: Path) -> dict:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -161,18 +168,19 @@ def save_screenshot(folder: str, n: str, data: bytes, replace: bool = False) -> 
     return True
 
 
-def collect(folder: str, name: str) -> bool:
-    """Напечатанный PDF записан до конца — переложить его в общую папку как «25.pdf». Чужой файл не затирается."""
+def collect(folder: str, name: str, replace: bool = False) -> bool:
+    """Напечатанный PDF записан до конца — переложить его в папку как «25.pdf».
+    replace — папка личная (маршрут): повтор заменяет прошлую попытку. В общей чужой файл не затирается."""
     if not folder or not NAME.fullmatch(name):
         return False
     target = Path(folder) / f"{name}.pdf"
     done = [f for f in staging_dir().glob("*.pdf") if _complete(f)]
-    if len(done) != 1 or target.exists():
+    if len(done) != 1 or (target.exists() and not replace):
         return False
     part = target.with_name(f"~${name}.part")   # папка может быть сетевой: готовое имя появляется сразу целиком
     try:
         shutil.copyfile(done[0], part)
-        os.rename(part, target)
+        (os.replace if replace else os.rename)(part, target)
         done[0].unlink()
     except OSError:
         return False
@@ -188,15 +196,16 @@ def insurance_leftovers(folder: str) -> List[str]:
         return []
 
 
-def collect_insurance(folder: str, path: str) -> bool:
-    """Скачанную Chrome справку «nhis-….pdf» перенести из «Загрузок» в общую папку как nhis.pdf."""
+def collect_insurance(folder: str, path: str, replace: bool = False) -> bool:
+    """Скачанную Chrome справку «nhis-….pdf» перенести из «Загрузок» в папку как nhis.pdf (replace — см. collect)."""
     src, target = Path(path), Path(folder) / "nhis.pdf"
-    if not folder or not re.fullmatch(r"nhis-.+\.pdf", src.name, re.I) or target.exists() or not _complete(src):
+    if not folder or not re.fullmatch(r"nhis-.+\.pdf", src.name, re.I) or not _complete(src) \
+            or (target.exists() and not replace):
         return False
     part = target.with_name("~$nhis.part")
     try:
         shutil.copyfile(src, part)
-        os.rename(part, target)
+        (os.replace if replace else os.rename)(part, target)
     except OSError:
         return False
     try:

@@ -74,3 +74,48 @@ def test_route_client_is_given_once(bridge):
     assert get(port, "/route/take", {})[0] == 403                       # чужому не отдается и не тратится
     assert get(port, "/route/take", {"X-E9pay": "1"})[1] == {"id": cid}
     assert get(port, "/route/take", {"X-E9pay": "1"})[1] == {"id": None}
+
+
+def test_route_takes_documents_and_offers_next(tmp_path, monkeypatch):
+    """«Понятно»: документы личной папки — к клиенту, этап «Собрано», следующим идет неготовый клиент."""
+    import pikepdf
+
+    from e9pass import hometax, services
+    monkeypatch.setattr(hometax, "route_dir", lambda cid: (tmp_path / "route" / str(cid)))
+    inbox = tmp_path / "inbox"
+    inbox.mkdir()
+    (inbox / "25.pdf").write_bytes(b"%PDF-1.4 other person %%EOF")            # чужой файл в общей папке офиса
+    db = Database(tmp_path / "db.sqlite3")
+
+    def client(name, **kw):
+        (tmp_path / name).mkdir()
+        return db.add_client("2026-12", full_name=name, birth_date="900101", folder_path=str(tmp_path / name), **kw)
+    done, a, ready, b = client("DONE", stage="done"), client("AAA"), client("READY", stage="collected"), client("BBB")
+    folder = hometax.route_dir(a)
+    folder.mkdir(parents=True)
+
+    def pdf(name, password=""):
+        p = pikepdf.new()
+        p.add_blank_page()
+        p.save(folder / name, encryption=pikepdf.Encryption(user=password, owner="x") if password else None)
+    pdf("25.pdf")
+    pdf("nhis.pdf", "900101")
+    assert [c.id for c in services.next_for_route(db, a)] == [b]                # готовые и собранные пропущены
+    assert services.next_for_route(db, a, seen=[b]) == [] and [c.id for c in services.next_for_route(db, b)] == [a]
+    r = services.finish_route(db, a, inbox=str(inbox))
+    assert r == {"taken": 2, "collected": True, "problems": []} and db.client(a).stage == "collected"
+    assert (inbox / "25.pdf").exists() and not services.inbox_files(folder)     # общая папка не тронута
+    services.mark_changed(db, a)
+    assert db.client(a).stage == "collected"                                    # правка не отправляет собирать заново
+    services.mark_done(db, [a])
+    services.mark_changed(db, a)
+    assert db.client(a).stage == "collected" and services.next_for_route(db, b) == []
+    # чужая страховка (другая дата рождения) и неполная выгрузка — не «Собрано»
+    folder = hometax.route_dir(b)
+    folder.mkdir(parents=True)
+    pdf("25.pdf")
+    assert services.finish_route(db, b, partial=True)["collected"] is False and db.client(b).stage == "progress"
+    pdf("nhis.pdf", "850505")
+    r = services.finish_route(db, b)
+    assert not r["collected"] and "другим человеком" in r["problems"][0] and db.client(b).stage == "progress"
+    assert services.finish_route(db, b)["taken"] == 0                           # второй раз забирать нечего

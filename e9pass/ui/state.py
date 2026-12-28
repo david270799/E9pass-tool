@@ -64,6 +64,7 @@ class AppState(QObject):
     navigate = Signal(str)                 # имя экрана
     archives_dropped = Signal(list)        # новые архивы на приемку
     busy_changed = Signal(str)             # текст статуса фоновой работы ('' — свободно)
+    route_changed = Signal()               # маршрут в Chrome забрал документы (сигнал приходит из потока моста)
     sync_requested = Signal(bool)          # «Обновить»: True — вручную (с итогом), False — авто
     sync_status = Signal(str)              # строка состояния синхронизации
 

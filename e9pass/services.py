@@ -17,7 +17,7 @@ from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
 from . import archive, config, pdf_tools, scan
-from .db import (BUILTIN_A4, BUILTIN_BACK, BUILTIN_BANK, BUILTIN_FRONT, STAGE_DONE, STAGE_PROGRESS, STAGE_RECEIVED,
+from .db import (BUILTIN_A4, BUILTIN_BACK, BUILTIN_BANK, BUILTIN_FRONT, STAGE_COLLECTED, STAGE_DONE, STAGE_PROGRESS, STAGE_RECEIVED,
                  Client, Database, DocRule)
 from .ocr import back as back_ocr
 from .ocr import bank as bank_ocr
@@ -315,10 +315,21 @@ def _refresh_status(db: Database, client_id: int, warnings: Optional[List[str]] 
 
 
 def mark_changed(db: Database, client_id: int):
-    """Любое изменение после приемки (документы, правка данных, скан, Master-PDF) — этап «В процессе»."""
+    """Любое изменение после приемки (документы, правка данных, скан, Master-PDF) — этап «В процессе».
+    Если документы с сайтов уже собраны, правка возвращает только к «Собрано»: собирать их заново не нужно."""
     client = db.client(client_id)
-    if client and client.stage != STAGE_PROGRESS:
-        db.update_client(client_id, stage=STAGE_PROGRESS)
+    if not client:
+        return
+    collected = client.stage in (STAGE_COLLECTED, STAGE_DONE) and has_site_documents(db, client_id)
+    stage = STAGE_COLLECTED if collected else STAGE_PROGRESS
+    if client.stage != stage:
+        db.update_client(client_id, stage=stage)
+
+
+def has_site_documents(db: Database, client_id: int) -> bool:
+    """Есть ли у клиента то, что собирает маршрут в Chrome: страховка и документы или скриншоты Хомтакса."""
+    types = {d.doc_type for d in db.documents(client_id)}
+    return "insurance" in types and bool(types & {"wage_statement", "screenshot"})
 
 
 def mark_done(db: Database, client_ids: Iterable[int]):
@@ -690,10 +701,11 @@ def check_inbox(db: Database, client_id: int, files: List[Path], engine: Optiona
 
 
 def take_from_inbox(db: Database, client_id: int, files: List[Path], engine: Optional[OcrEngine] = None,
-                    progress: Progress = _noop) -> Tuple[List[int], List[str]]:
+                    progress: Progress = _noop, return_to: str = "") -> Tuple[List[int], List[str]]:
     """Забрать файлы из общей папки: добавить клиенту и убрать из папки (перемещение, не копия).
     Пустые телефон / e-mail клиента заполняются из его договора. Последний «Забрать» можно отменить
-    (undo_take): исходные файлы хранятся отдельно до следующего забора. → (id документов, что не удалось убрать)."""
+    (undo_take): исходные файлы хранятся отдельно до следующего забора и вернутся в return_to (по умолчанию —
+    туда, откуда взяты). → (id документов, что не удалось убрать)."""
     import json
     from datetime import datetime
     from . import contracts
@@ -721,9 +733,44 @@ def take_from_inbox(db: Database, client_id: int, files: List[Path], engine: Opt
         except OSError:
             left.append(f.name)
     db.set_meta(f"take:{client_id}", json.dumps({
-        "inbox": str(Path(files[0]).parent) if files else "", "files": moved, "max_doc_id": max_doc,
+        "inbox": return_to or (str(Path(files[0]).parent) if files else ""), "files": moved, "max_doc_id": max_doc,
         "fields": before, "time": datetime.now().strftime("%H:%M")}, ensure_ascii=False))
     return ids, left
+
+
+def finish_route(db: Database, client_id: int, partial: bool = False, inbox: str = "") -> dict:
+    """Маршрут в Chrome закончен: документы из личной папки маршрута — в карточку клиента.
+    Все на месте — этап «Собрано». partial — скачалось не все: этап остается «В процессе»."""
+    from . import hometax
+
+    files = inbox_files(hometax.route_dir(client_id))
+    had = {d.original_name for d in db.documents(client_id)}
+    ids, left = take_from_inbox(db, client_id, files, return_to=inbox) if files else ([], [])
+    new = [d for d in db.documents(client_id) if d.id in ids]
+    problems = []
+    if any(d.password_status == "locked" for d in new):
+        problems.append("Страховка не открылась датой рождения клиента. Возможно, на nhis.or.kr вошли под другим человеком.")
+    repeated = sorted(d.original_name for d in new if d.original_name in had)
+    if repeated:
+        problems.append(f"Такие документы у клиента уже были: {', '.join(repeated)}. Удалите лишние.")
+    if left:
+        problems.append(f"Не удалось убрать за собой файлы: {', '.join(left)}.")
+    collected = not partial and has_site_documents(db, client_id) and not any(d.password_status == "locked" for d in new)
+    if collected and db.client(client_id).stage != STAGE_DONE:
+        db.update_client(client_id, stage=STAGE_COLLECTED)
+    return {"taken": len(ids), "collected": collected, "problems": problems}
+
+
+def next_for_route(db: Database, client_id: int, seen: Iterable[int] = ()) -> List:
+    """Кто следующий: неготовые клиенты того же месяца в порядке списка, начиная после этого клиента."""
+    client = db.client(client_id)
+    if not client:
+        return []
+    clients = db.clients(client.batch_period)
+    i = next((n for n, c in enumerate(clients) if c.id == client_id), -1)
+    skip = set(seen) | {client_id}
+    return [c for c in clients[i + 1:] + clients[:max(i, 0)] if c.id not in skip
+            and c.stage in (STAGE_RECEIVED, STAGE_PROGRESS) and not has_site_documents(db, c.id)]
 
 
 def _undo_dir(client_id: int) -> Path:
