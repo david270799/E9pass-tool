@@ -1,33 +1,25 @@
 const $ = (id) => document.getElementById(id);
 const send = (m) => chrome.runtime.sendMessage(m);
+const report = () => chrome.tabs.create({ url: "report.html" });
 
 async function show(message) {
-  const { recording, steps = [] } = await chrome.storage.local.get(["recording", "steps"]);
-  $("start").hidden = recording; $("stop").hidden = $("noteRow").hidden = !recording;
+  const { recording, steps = [], hideData = true } = await chrome.storage.local.get(["recording", "steps", "hideData"]);
+  $("hide").checked = hideData;
+  $("start").hidden = $("hideRow").hidden = recording;
+  $("stop").hidden = $("noteRow").hidden = !recording;
   $("again").hidden = recording || !steps.length;
   $("state").textContent = message || (recording
-    ? `Идет запись, шагов: ${steps.length}. Делайте работу как обычно, потом остановите.`
-    : "Нажмите «Начать», сделайте свою работу на сайте один раз и остановите. Имена, номера и пароли не записываются.");
+    ? `Идет запись, шагов: ${steps.length}. Делайте работу как обычно.`
+    : "Нажмите «Начать» и сделайте свою работу на сайте один раз. На каждое нажатие сохранится скриншот.");
 }
 
-async function save() {
-  const { steps = [], started } = await chrome.storage.local.get(["steps", "started"]);
-  const d = new Date(started), p = (n) => String(n).padStart(2, "0");
-  const name = `E9pay-zapis_${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}_${p(d.getHours())}-${p(d.getMinutes())}.json`;
-  const body = JSON.stringify({ recorder: chrome.runtime.getManifest().version, steps }, null, 1);
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(new Blob([body], { type: "application/json" }));
-  a.download = name;
-  a.click();
-  show(`Сохранено в «Загрузки»: ${name}. Отправьте этот файл в чат.`);
-}
-
+$("hide").onchange = () => chrome.storage.local.set({ hideData: $("hide").checked });
 $("start").onclick = async () => { await send({ t: "start" }); show(); };
-$("stop").onclick = async () => { await send({ t: "stop" }); await save(); };
-$("again").onclick = save;
+$("stop").onclick = async () => { $("stop").disabled = true; await send({ t: "stop" }); report(); };
+$("again").onclick = report;
 $("add").onclick = async () => {
   const text = $("note").value.trim();
-  if (text) { await send({ t: "note", text }); $("note").value = ""; show("Пояснение добавлено."); }
+  if (text) { $("note").value = ""; await send({ t: "note", text }); show("Пояснение добавлено."); }
 };
 $("note").onkeydown = (e) => { if (e.key === "Enter") $("add").click(); };
 show();

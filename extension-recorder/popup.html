@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="ru"><head><meta charset="utf-8"><title>E9pay — запись</title>
+<html lang="ru"><head><meta charset="utf-8"><title>Запись действий</title>
 <style>
   body{margin:0;width:320px;padding:16px;box-sizing:border-box;background:#121212;color:#fff;font:14px/1.45 "Segoe UI","Malgun Gothic",sans-serif}
   h1{font-size:16px;margin:0 0 6px} p{margin:0 0 12px;color:#b3b3b3;font-size:13px}
@@ -7,13 +7,15 @@
   #stop{background:#E5484D;color:#fff} #again{background:transparent;color:#fff;border:1px solid #555;margin-top:8px}
   .row{display:flex;gap:8px;margin-bottom:12px} .row button{width:auto;background:#2a2a2a;color:#fff}
   input{flex:1;min-width:0;background:#1e1e1e;color:#fff;border:1px solid #444;border-radius:8px;padding:9px;font:inherit}
+  label{display:flex;gap:9px;align-items:flex-start;margin-bottom:12px;font-size:13px;color:#ddd} label input{flex:none;width:17px;height:17px;margin:1px 0 0;accent-color:#F5C518}
   [hidden]{display:none!important}
 </style></head><body>
 <h1>Запись действий</h1>
 <p id="state"></p>
 <div class="row" id="noteRow"><input id="note" placeholder="Пояснение: что делаю сейчас"><button id="add">Добавить</button></div>
+<label id="hideRow"><input type="checkbox" id="hide"><span>Закрывать личные данные на скриншотах</span></label>
 <button id="start">● Начать запись</button>
-<button id="stop">■ Остановить и сохранить</button>
-<button id="again">Сохранить последнюю запись еще раз</button>
+<button id="stop">■ Остановить и открыть отчет</button>
+<button id="again">Открыть последний отчет</button>
 <script src="popup.js"></script>
 </body></html>
