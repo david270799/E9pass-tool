@@ -82,6 +82,8 @@ def test_route_takes_documents_and_offers_next(tmp_path, monkeypatch):
 
     from e9pass import hometax, services
     monkeypatch.setattr(hometax, "route_dir", lambda cid: (tmp_path / "route" / str(cid)))
+    monkeypatch.setattr(hometax, "staging_dir", lambda: tmp_path / "stage")
+    (tmp_path / "stage").mkdir()
     inbox = tmp_path / "inbox"
     inbox.mkdir()
     (inbox / "25.pdf").write_bytes(b"%PDF-1.4 other person %%EOF")            # чужой файл в общей папке офиса
@@ -100,10 +102,15 @@ def test_route_takes_documents_and_offers_next(tmp_path, monkeypatch):
         p.save(folder / name, encryption=pikepdf.Encryption(user=password, owner="x") if password else None)
     pdf("25.pdf")
     pdf("nhis.pdf", "900101")
+    assert not hometax.collect_contract(a, "AAA")                               # договор еще не напечатан
+    pdf("신청서 출력.pdf")
+    (folder / "신청서 출력.pdf").rename(tmp_path / "stage" / "신청서 출력.pdf")
+    assert hometax.collect_contract(a, "AAA") and (folder / "AAA договор.pdf").exists()
     assert [c.id for c in services.next_for_route(db, a)] == [b]                # готовые и собранные пропущены
     assert services.next_for_route(db, a, seen=[b]) == [] and [c.id for c in services.next_for_route(db, b)] == [a]
     r = services.finish_route(db, a, inbox=str(inbox))
-    assert r == {"taken": 2, "collected": True, "problems": []} and db.client(a).stage == "collected"
+    assert r == {"taken": 3, "collected": True, "problems": []} and db.client(a).stage == "collected"
+    assert {d.original_name: d.doc_type for d in db.documents(a)}["AAA договор.pdf"] == "contract"
     assert (inbox / "25.pdf").exists() and not services.inbox_files(folder)     # общая папка не тронута
     services.mark_changed(db, a)
     assert db.client(a).stage == "collected"                                    # правка не отправляет собирать заново

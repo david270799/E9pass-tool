@@ -153,6 +153,22 @@ def _complete(path: Path) -> bool:
         return False
 
 
+def collect_contract(client_id: int, full_name: str) -> bool:
+    """Договор (заявление KICA), напечатанный отдельным Chrome, — в личную папку клиента как «ФИО.pdf»:
+    по такому имени программа узнает тип «Договор»."""
+    done = [f for f in staging_dir().glob("*.pdf") if _complete(f)]
+    name = " ".join(re.sub(r'[<>:"/\\|?*\x00-\x1f]+', " ", full_name).split())
+    if not done or not name:
+        return False
+    if len(name.split()) < 2:                   # одно слово за ФИО не считается — узнается по слову «договор»
+        name += " договор"
+    try:
+        shutil.move(str(max(done, key=lambda f: f.stat().st_mtime)), str(route_dir(client_id) / f"{name}.pdf"))
+    except OSError:
+        return False
+    return True
+
+
 def save_screenshot(folder: str, n: str, data: bytes, replace: bool = False) -> bool:
     """Скриншот списка с сайта — «Screenshot 1.png» в общей папке."""
     if not folder or not re.fullmatch(r"[1-9]", n) or not data.startswith(b"\x89PNG"):

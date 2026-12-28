@@ -78,6 +78,7 @@ async function routeHandle(msg, tab) {
       const { routeSeen = [] } = await chrome.storage.session.get("routeSeen");
       const n = await ask(`/route/next?client=${route.id}&seen=${routeSeen.join(",")}`);
       route.auto = !!n; route.result = null; route.fail = "";
+      if (route.flags.noContract) route.flags.partial = true;
       route.next = n && n.id ? { id: n.id, name: n.name, left: n.left } : null;
     }
     await routeSave(route);

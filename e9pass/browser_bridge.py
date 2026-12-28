@@ -138,10 +138,15 @@ class _Handler(BaseHTTPRequestHandler):
         return self.get_inbox(), False
 
     def _route(self, action: str, q) -> Optional[dict]:
-        from . import services
+        from . import hometax, services
         cid = q.get("client", [""])[0]
         if not cid.isdigit() or not self.db.client(int(cid)):
             return None
+        if action == "contract":                # заявление KICA: begin — освободить место, потом — готово ли
+            if q.get("begin", [""])[0] == "1":
+                hometax.begin(first=True)
+                return {"saved": False}
+            return {"saved": hometax.collect_contract(int(cid), self.db.client(int(cid)).full_name)}
         if action == "next":
             seen = [int(x) for x in q.get("seen", [""])[0].split(",") if x.isdigit()]
             left = services.next_for_route(self.db, int(cid), seen)
@@ -178,7 +183,7 @@ class _Handler(BaseHTTPRequestHandler):
             elif url.path == "/route/take":  # «Открыть Chrome»: с каким клиентом начать (отдается один раз)
                 _Handler.route_client, cid = None, _Handler.route_client
                 self._send(200, {"id": cid})
-            elif url.path in ("/route/next", "/route/finish"):
+            elif url.path in ("/route/next", "/route/finish", "/route/contract"):
                 result = self._route(url.path.rsplit("/", 1)[1], q)
                 self._send(200 if result else 404, result or {"error": "not found"})
             elif url.path == "/current":     # клиент, открытый сейчас в программе

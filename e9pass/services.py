@@ -743,6 +743,7 @@ def finish_route(db: Database, client_id: int, partial: bool = False, inbox: str
     Все на месте — этап «Собрано». partial — скачалось не все: этап остается «В процессе»."""
     from . import hometax
 
+    hometax.begin(first=True)                   # напечатанное человеком по ходу дела — в «Загрузки», чтобы не потерялось
     files = inbox_files(hometax.route_dir(client_id))
     had = {d.original_name for d in db.documents(client_id)}
     ids, left = take_from_inbox(db, client_id, files, return_to=inbox) if files else ([], [])

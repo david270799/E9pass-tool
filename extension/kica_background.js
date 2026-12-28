@@ -40,6 +40,17 @@ async function kicaHandle(msg) {
     await chrome.storage.session.set({ kica: { ...job, step: "issue", code: msg.code, ref: msg.ref } });
     await kicaOpen(...KICA_ISSUE);
   }
+  if (msg.t === "contract") {                   // договор: печать в PDF → программа кладет его клиенту
+    const { route } = await chrome.storage.session.get("route");
+    if (!route) return {};
+    if (msg.begin) await chrome.contentSettings.popups.set({ primaryPattern: "https://e9pay.signra.com:4433/*", setting: "allow" }).catch(() => {});
+    const r = await ask(`/route/contract?client=${route.id}&begin=${msg.begin ? 1 : 0}`);
+    if (r && r.saved) {                         // окна печати больше не нужны
+      const tabs = await chrome.tabs.query({ url: ["https://*.signra.com/web-signra/common/print*", "https://www.signgate.com/statics/html/notice/*"] });
+      for (const t of tabs) await chrome.tabs.remove(t.id).catch(() => {});
+    }
+    return r || {};
+  }
   if (msg.t === "clear") await chrome.storage.session.remove("kica");
   return { ok: true };
 }

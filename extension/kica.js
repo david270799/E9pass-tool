@@ -278,6 +278,26 @@
     if (pw) pw.focus();
   }
 
+  // Договор: кнопка печати на странице «заявка принята». В отдельном Chrome печать сразу уходит в PDF
+  async function contract(job) {
+    while (R.on("apply")) {
+      const link = document.getElementById("printOutApply"), r = await send({ t: "contract", begin: true });
+      if (!r || !("saved" in r)) return;        // программа старой версии
+      say(`${job.name}\nЗаявка отправлена. Сохраняю договор…`);
+      await R.pace();
+      await R.gate();
+      if (seen(link)) click(link);
+      for (let i = 0; i < 45 && R.on("apply"); i++) {
+        await sleep(1000);
+        const s = await send({ t: "contract" });
+        if (s && s.saved) return R.work();
+      }
+      if (!R.on("apply")) return;
+      const i = await R.need("Договор не сохранился. Если открылось окно печати — сохраните его сами или нажмите «Еще раз».", ["Еще раз", "Дальше без договора"]);
+      if (i !== 0) return R.flag("noContract");
+    }
+  }
+
   async function issued(job) {
     say(`✓ Сертификат выпущен: ${job.name}\n\n${R.on("issue") ? "Открываю Хомтакс…" : "Теперь войдите с ним в Хомтакс."}`);
     await R.work();
@@ -305,7 +325,8 @@
     if (at === "applied") {
       say(`${job.name}\nЗаявка отправлена.`, button("Найти в RA", () => send({ t: "ra" })), other());
       if (!R.on("apply")) return;
-      for (let i = 6; i > 0; i--) { say(`${job.name}\nЗаявка отправлена. Перехожу в RA через ${i} с.\nНужно распечатать заявление — нажмите «Пауза».`); await sleep(1000); await R.gate(); }
+      await contract(job);
+      for (let i = 3; i > 0; i--) { say(`${job.name}\nЗаявка отправлена. Перехожу в RA через ${i} с.`); await sleep(1000); await R.gate(); }
       return R.on("apply") ? R.next() : undefined;
     }
     if (at === "list") return job.step === "found" ? found(job) : job.step === "find" ? find(job)
