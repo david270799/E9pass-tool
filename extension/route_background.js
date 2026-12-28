@@ -15,15 +15,18 @@ async function routeOpen(step) {
   if (target) await kicaOpen(target[0], target[1]);
 }
 
+// Без ожидания: если Windows ответит с задержкой, маршрут не должен стоять
+const notify = (options) => { chrome.notifications.create("e9pay-route", options).catch(() => {}); };
+
 async function routeAttention(route, tab, text) {   // уведомление Windows и значок: окно Chrome может быть не на виду
   await chrome.action.setBadgeBackgroundColor({ color: "#F5C518" });
   await chrome.action.setBadgeText({ text: "!" });
-  await chrome.notifications.create("e9pay-route", { type: "basic", iconUrl: "icon128.png", title: "E9pay: требуется ваше действие",
+  notify({ type: "basic", iconUrl: "icon128.png", title: "E9pay: требуется ваше действие",
     message: `${route.name}: ${text}`.slice(0, 250), requireInteraction: true });
 }
 async function routeCalm() {
   await chrome.action.setBadgeText({ text: "" });
-  await chrome.notifications.clear("e9pay-route");
+  chrome.notifications.clear("e9pay-route").catch(() => {});
 }
 
 async function routeStart(id) {
@@ -66,7 +69,7 @@ async function routeHandle(msg, tab) {
     await routeSave(route);
     await routeCalm();
     if (step === "done") {
-      await chrome.notifications.create("e9pay-route", { type: "basic", iconUrl: "icon128.png", title: "E9pay: все готово",
+      notify({ type: "basic", iconUrl: "icon128.png", title: "E9pay: все готово",
         message: `${route.name}: ${route.skipped.length ? "часть этапов пропущена, остальные документы" : "документы"} в общей папке. В E9pay откройте клиента и нажмите «Забрать».`, requireInteraction: true });
     } else if (!msg.stay) await routeOpen(step);
   }

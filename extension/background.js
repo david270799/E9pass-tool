@@ -23,7 +23,11 @@ async function ask(path, body) {
 const load = async () => (await chrome.storage.session.get("job")).job || null;
 const save = (job) => chrome.storage.session.set({ job });
 let queue = Promise.resolve();                  // по одному: иначе одновременные сообщения затрут состояние
-const inOrder = (fn) => { const p = queue.then(fn); queue = p.catch(() => {}); return p; };
+const inOrder = (fn) => {
+  const p = queue.then(fn);
+  queue = Promise.race([p.catch(() => {}), queue.then(() => new Promise((r) => setTimeout(r, 30000)))]);   // зависшее не держит остальных
+  return p;
+};
 
 async function screenshot(tab, msg) {
   await chrome.windows.update(tab.windowId, { focused: true });
