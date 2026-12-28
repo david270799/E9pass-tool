@@ -153,4 +153,4 @@ chrome.tabs.onCreated.addListener((t) => inOrder(async () => {
   await save(job);
 }));
 
-importScripts("nhis_background.js");
+importScripts("nhis_background.js", "kica_background.js");

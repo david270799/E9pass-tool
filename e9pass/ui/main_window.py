@@ -323,7 +323,10 @@ class MainWindow(QMainWindow):
         cur = self.stack.currentWidget()
         return next((k for k, p in self.pages.items() if p is cur), "dashboard")
 
+    last_client = None                          # для расширения: кого предлагать первым
+
     def open_client(self, client_id: int):
+        self.last_client = client_id
         self.pages["client"].open(client_id)
         self.show_page("client")
 
@@ -402,7 +405,7 @@ def main():
     from .extension_dialog import temp_number
     from .state import inbox_folder
     win.bridge_port = browser_bridge.start(db, get_period=lambda: win.state.period, get_temp=temp_number,
-                                           get_inbox=inbox_folder)
+                                           get_inbox=inbox_folder, get_current=lambda: win.last_client)
     sys.exit(app.exec())
 
 

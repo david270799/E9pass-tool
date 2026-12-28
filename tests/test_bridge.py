@@ -59,3 +59,10 @@ def test_address_search_keywords():
     assert address_search("대전광역시 중구 산성동 334-11")[0][0] == "산성동 334-11"
     kw, detail = address_search("경기도 수원시 팔달구 효원로 123 101동 202호")
     assert kw[0] == "효원로 123" and "101동 202" not in kw and detail == "101동 202호"
+
+
+def test_current_client_for_page_panel(bridge):
+    port, _ = bridge
+    assert get(port, "/current", {})[0] == 403
+    code, data = get(port, "/current", {"X-E9pay": "1"})
+    assert code == 200 and data == {"id": None}

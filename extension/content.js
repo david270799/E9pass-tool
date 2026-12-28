@@ -10,6 +10,7 @@
     rrn: ["주민등록번호", "외국인등록번호"],
     temp: ["발급용임시번호", "임시번호"],
     mobile: ["휴대폰번호", "휴대전화", "휴대폰"],
+    tel: ["전화번호"],
     country: ["출신국가", "국적"],
     address: ["주소"],
     email: ["email", "이메일"],
@@ -68,6 +69,7 @@
     if (el.tagName === "SELECT") {
       const opt = [...el.options].find((o) => o.value === value || o.text.trim() === value);
       if (!opt) return false;
+      if (el.value === opt.value) return true;   // уже выбрано: лишнее событие сбросит соседние поля
       el.value = opt.value;
     } else {
       const proto = el.tagName === "TEXTAREA" ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
@@ -112,6 +114,14 @@
       mark("휴대폰 번호", ok);
     }
 
+    // «전화번호» — тот же номер: сайт требует и его. Кода 010 в списке может не быть — тогда остается первый
+    f = fieldsFor(LABELS.tel);
+    if (f.length && d.phone && d.phone[1]) {
+      const [s] = selects(f), t = texts(f);
+      if (s) setValue(s, d.phone[0], false);
+      if (t.length >= 2) { setValue(t[0], d.phone[1], onlyIfEmpty); setValue(t[1], d.phone[2], onlyIfEmpty); }
+    }
+
     // Страна и адрес на сайте выбираются только в окнах поиска — их заполняем отдельно (pickers).
     if (texts(fieldsFor(LABELS.country)).length) mark("출신 국가", !!(d.country_ko || d.country_en));
     if (texts(fieldsFor(LABELS.address)).length) mark("주소", !!d.address);
@@ -151,6 +161,10 @@
   }
 
   function clickEl(el) {
+    if (document.documentElement.dataset.e9payClick) {   // нажимает сама страница: иначе «javascript:…» не срабатывает
+      el.dispatchEvent(new CustomEvent("e9pay-click", { bubbles: true }));
+      return;
+    }
     for (const type of ["mousedown", "mouseup", "click"]) {
       el.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, view: window }));
     }
@@ -171,58 +185,54 @@
       .find((e) => norm(e.textContent || e.value) === norm(text)) || null;
   }
 
-  function resultLinks(layer) {
-    const box = layer.querySelector(".find-zip-result, .tbl-style2") || layer;
-    return [...box.querySelectorAll("tbody tr")].filter((tr) => !tr.querySelector("th"));
-  }
-
-  async function searchInLayer(layer, inputSel, keyword) {
+  // Поиск в окне сайта: слово → «검색» → ссылки из таблицы результатов (без номеров страниц)
+  async function searchInLayer(layer, inputSel, btnSel, keyword) {
     const input = layer.querySelector(inputSel);
     if (!input) return [];
-    const resultBox = () => layer.querySelector(".find-zip-result") || layer;
-    const before = resultBox().innerText;
+    const links = () => [...layer.querySelectorAll('[id*="TabContent"] tbody a, .find-zip-result tbody a')]
+      .filter((a) => visible(a) && /[가-힣]/.test(a.innerText) && !/^(처음|이전|다음|마지막|끝|첫|맨)/.test(a.innerText.trim()));
+    const state = () => links().map((a) => a.innerText).join("|");
+    const before = state();
     input.focus();
-    setValue(input, keyword, false);
-    input.style.outline = "";
-    input.style.backgroundColor = "";
-    const btn = input.form && input.form.querySelector(".btn-cmn, .btn1, button, input[type=submit]");
-    // Несколько способов запустить поиск: кнопка «검색», Enter в поле, отправка формы.
-    const triggers = [
-      () => btn && clickEl(btn),
-      () => btn && btn.querySelector("*") && clickEl(btn.querySelector("*")),
-      () => ["keydown", "keypress", "keyup"].forEach((t) =>
-        input.dispatchEvent(new KeyboardEvent(t, { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true }))),
-      () => input.form && input.form.requestSubmit && input.form.requestSubmit(),
-    ];
-    for (const trigger of triggers) {
-      try { trigger(); } catch (_) { /* следующий способ */ }
-      if (await waitFor(() => resultBox().innerText !== before, 2500)) break;
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, keyword);
+    for (const type of ["input", "change"]) input.dispatchEvent(new Event(type, { bubbles: true }));
+    const btn = layer.querySelector(btnSel);
+    if (btn) clickEl(btn);
+    if (!(await waitFor(() => state() !== before, 4000)) && !links().length) {
+      for (const t of ["keydown", "keypress", "keyup"]) {
+        input.dispatchEvent(new KeyboardEvent(t, { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true }));
+      }
+      await waitFor(() => state() !== before, 3000);
     }
-    await sleep(300);
-    return resultLinks(layer).filter((tr) => !/입력하십시오|입력하세요|없습니다/.test(tr.innerText));
+    await sleep(300);                           // список дорисовывается
+    return links();
   }
 
+  const plain = (t) => (t || "").replace(/[\s.,'’-]/g, "").toLowerCase();
+
   async function pickCountry(d) {
-    const keyword = d.country_ko || d.country_en;
-    const field = texts(fieldsFor(LABELS.country))[0];
-    if (!keyword || !field || field.value) return field && field.value ? "уже выбрана" : "";
-    const btn = findButton(LABELS.country, "국가 찾기");
-    if (!btn) { setValue(field, `${d.country_ko}(${d.country_en})`, true); return "вписана вручную"; }
+    const field = document.getElementById("ordrrNation") || texts(fieldsFor(LABELS.country))[0];
+    if (!field) return "";
+    if (field.value) return "готово";
+    if (!d.country_ko && !d.country_en) return "в E9pay не указано гражданство";
+    const btn = document.getElementById("nationBtn") || findButton(LABELS.country, "국가 찾기");
+    if (!btn) return "кнопка «국가 찾기» не найдена";
     clickEl(btn);
     const layer = await waitFor(() => { const l = document.getElementById("findNationLayer"); return visible(l) && l; });
-    if (!layer) return "окно не открылось";
-    for (const kw of [d.country_ko, d.country_en].filter(Boolean)) {
-      const rows = await searchInLayer(layer, "#nationKeyWord, input[name=nationKeyWord], input[type=text]", kw);
-      // точное совпадение по корейскому названию: «우즈베키스탄(Uzbekistan)»
-      const row = rows.find((tr) => tr.innerText.replace(/\s/g, "").startsWith((d.country_ko || "").replace(/\s/g, "")) && d.country_ko)
-        || rows.find((tr) => (d.country_en && tr.innerText.toLowerCase().includes(d.country_en.toLowerCase())));
-      if (row) {
-        clickEl(row.querySelector("a") || row.querySelector("td") || row);
-        await waitFor(() => !visible(layer) || field.value, 3000);
-        return field.value ? "выбрана" : "выбрана в окне";
-      }
+    if (!layer) return "окно страны не открылось";
+    const ko = plain(d.country_ko), en = plain(d.country_en);
+    // «우즈베키스탄(Uzbekistan)»: целиком корейское название или целиком английское в скобках
+    const parts = (a) => /^(.*?)\((.*)\)$/.exec(a.innerText.trim()) || [null, a.innerText.trim(), ""];
+    const words = [d.country_ko, d.country_en, (d.country_ko || "").slice(0, 3), (d.country_en || "").slice(0, 4)];
+    for (const word of [...new Set(words)].filter((w) => w && w.length > 1)) {
+      const links = await searchInLayer(layer, "#nationKeyWord, input[type=text]", "#btnSearchNation", word);
+      const hit = links.find((a) => ko && plain(parts(a)[1]) === ko) || links.find((a) => en && plain(parts(a)[2]) === en)
+        || links.find((a) => en.length > 4 && plain(parts(a)[2]).startsWith(en));
+      if (!hit) continue;
+      clickEl(hit);
+      if (await waitFor(() => field.value, 4000)) return "готово";
     }
-    return "не найдена — выберите в окне";
+    return "не нашлась — выберите в окне сами";
   }
 
   // Запросы для «우편번호 찾기», если программа их не прислала (старая версия E9pay):
@@ -243,48 +253,52 @@
     return { keywords: [...new Set(kws)], detail };
   }
 
-  function addressScore(text, address) {
-    const tokens = (address || "").split(/[\s,]+/).filter((t) => t.length >= 2);
-    const t = text.replace(/\s+/g, " ");
-    return tokens.reduce((s, tok) => s + (t.includes(tok) ? tok.length : 0), 0);
+  // Точное ли это место: совпали улица с номером дома (или 동/리 с участком) и все 시/군/구 клиента
+  function sameAddress(text, address) {
+    const t = text.replace(/\s+/g, " "), main = address.split(",")[0];
+    const has = (name, num) => new RegExp(`${name}\\s*${num}(?![\\d-])`).test(t);
+    const road = /([가-힣0-9]+(?:로|길))\s*(\d+(?:-\d+)?)/.exec(main);
+    const lot = /(?:^|[^가-힣0-9])([가-힣][가-힣0-9]*(?:동|리|가))\s*(\d+(?:-\d+)?)(?!\s*호)/.exec(main);
+    if (!(road && has(road[1], road[2])) && !(lot && has(lot[1], lot[2]))) return false;
+    const areas = main.split(" ").filter((w) => /^[가-힣]{2,}(시|군|구)$/.test(w) && !/(특별|광역|자치)시$/.test(w));
+    return areas.every((w) => t.includes(w));
   }
 
   async function pickAddress(d) {
     const fields = texts(fieldsFor(LABELS.address));
-    const zip = fields[0];
-    if (!(d.address_keywords || []).length && d.address) {
+    const zip = document.getElementById("ordrrZip") || fields[0];
+    if (!zip) return "";
+    if (zip.value) return "готово";
+    if (!d.address) return "в E9pay нет адреса";
+    if (!(d.address_keywords || []).length) {
       const a = addressSearch(d.address);
       d.address_keywords = a.keywords;
       d.address_detail = d.address_detail || a.detail;
     }
-    if (!fields.length || !(d.address_keywords || []).length) return "";
-    if (zip && zip.value) return "уже выбран";
-    const btn = findButton(LABELS.address, "우편번호 찾기");
-    if (!btn) return "кнопка не найдена";
+    const btn = document.querySelector('a[name="zipPop"]') || findButton(LABELS.address, "우편번호 찾기");
+    if (!btn) return "кнопка «우편번호 찾기» не найдена";
     clickEl(btn);
     const layer = await waitFor(() => { const l = document.getElementById("findZipLayer"); return visible(l) && l; });
-    if (!layer) return "окно не открылось";
-    for (const kw of d.address_keywords) {
-      const rows = await searchInLayer(layer, "#addrKeyWord, input[name=addrKeyWord], input[type=text]", kw);
-      if (!rows.length) continue;
-      // лучшая строка: больше всего совпадений с адресом клиента; щелкаем «신주소» (или «구주소»)
-      let best = null, bestScore = -1;
-      for (const tr of rows) {
-        for (const a of tr.querySelectorAll("a, td")) {
-          const sc = addressScore(a.innerText, d.address) + (/신주소/.test(a.innerText) ? 1 : 0);
-          if (a.tagName === "A" && sc > bestScore) { best = a; bestScore = sc; }
-        }
-        if (!best) { const sc = addressScore(tr.innerText, d.address); if (sc > bestScore) { best = tr; bestScore = sc; } }
-      }
-      if (best) {
-        clickEl(best);
-        await waitFor(() => !visible(layer) || (zip && zip.value), 3000);
-        const detail = fields[fields.length - 1];
-        if (d.address_detail && detail && detail !== zip && !detail.value) setValue(detail, d.address_detail, true);
-        return "выбран";
-      }
+    if (!layer) return "окно адреса не открылось";
+    // поле сайта не принимает спецсимволы: «산성동 334-11» ищем и как «산성동 334», и просто «산성동»
+    const words = d.address_keywords.flatMap((k) => [k, k.replace(/-\d+$/, ""), k.replace(/\s*\d+(-\d+)?$/, "")]);
+    let shown = "";
+    for (const word of [...new Set(words)].filter((w) => w.length > 1)) {
+      const links = await searchInLayer(layer, "#addrKeyWord, input[type=text]", "#btnSearchAddr", word);
+      if (!links.length) continue;
+      shown = shown || word;
+      const row = links.map((a) => a.closest("tr")).find((tr) => sameAddress(tr.innerText, d.address));
+      if (!row) continue;
+      const inRow = links.filter((a) => a.closest("tr") === row);
+      clickEl(inRow.find((a) => /신주소|도로명/.test(a.innerText)) || inRow[0]);
+      if (!(await waitFor(() => zip.value, 4000))) continue;
+      const detail = texts(fieldsFor(LABELS.address)).pop();
+      if (d.address_detail && detail && detail !== zip) setValue(detail, d.address_detail, true);
+      return "готово";
     }
-    return "не найден — выберите в окне (адрес в буфере, Ctrl+V)";
+    // точного совпадения нет — не угадываем: оставляем окно с лучшим списком
+    if (shown) await searchInLayer(layer, "#addrKeyWord, input[type=text]", "#btnSearchAddr", shown);
+    return shown ? "точного совпадения нет — выберите строку в окне" : "сайт не нашел адрес — поищите в окне сами";
   }
 
   let picking = false;
@@ -320,11 +334,39 @@
   window.__e9payFill = (data) => {
     current = data;
     picked.country = picked.address = false;
+    delete status.country;
+    delete status.address;
     until = Date.now() + 15 * 60 * 1000;
     const res = fill(data, false);
     watch();
     runPickers(data);
     return res;
+  };
+
+  // Весь путь формы для панели на странице (kica.js): шаг 1 → «확인» → шаг 2 со страной и адресом
+  window.__e9payRun = async (data, say) => {
+    const second = () => { const e = document.querySelector('input[name="ordPw"]'); return visible(e) && e; };
+    window.__e9payFill(data);
+    if (!second()) {
+      say("Проверяю номер…");
+      await sleep(400);
+      const check = document.querySelector('input[type=button][title="주민등록번호유효성체크"]');
+      if (!visible(check)) return [["Кнопка «확인» после номера", "не найдена"]];
+      clickEl(check);
+      if (!(await waitFor(second, 20000))) return [["Номер", "сайт не пустил дальше — проверьте имя и номер"]];
+      await sleep(500);
+      window.__e9payFill(data);
+    }
+    say("Выбираю страну и адрес…");
+    await waitFor(() => status.country !== undefined && status.address !== undefined, 90000);
+    fill(data, true);
+    const empty = (names) => { const t = texts(fieldsFor(names)); return !t.length || t.some((x) => !x.value); };
+    return [["Имя и номер", "готово"],
+      ["임시번호", empty(LABELS.temp) ? "проверьте" : "готово"],
+      ["Телефон", empty(LABELS.mobile) || empty(LABELS.tel) ? "проверьте" : "готово"],
+      ["Страна", status.country || "не выбрана"],
+      ["Адрес", status.address || "не выбран"],
+      ["E-mail", empty(LABELS.email) ? "проверьте" : "готово"]];
   };
 
   if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.onMessage) {

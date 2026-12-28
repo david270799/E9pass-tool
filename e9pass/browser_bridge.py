@@ -98,6 +98,7 @@ class _Handler(BaseHTTPRequestHandler):
     get_period = staticmethod(lambda: None)
     get_temp = staticmethod(lambda: DEFAULT_TEMP_NUMBER)
     get_inbox = staticmethod(lambda: "")
+    get_current = staticmethod(lambda: None)
 
     def log_message(self, *_args):  # не пишем запросы в консоль
         pass
@@ -149,6 +150,8 @@ class _Handler(BaseHTTPRequestHandler):
             elif url.path == "/clients":
                 period = q.get("period", [self.get_period()])[0] or None
                 self._send(200, {"period": period, "clients": client_list(self.db, period)})
+            elif url.path == "/current":     # клиент, открытый сейчас в программе
+                self._send(200, {"id": self.get_current()})
             elif url.path.startswith("/client/"):
                 c = self.db.client(int(url.path.rsplit("/", 1)[1]))
                 if not c:
@@ -202,12 +205,13 @@ _server: Optional[ThreadingHTTPServer] = None
 
 
 def start(db: Database, get_period=lambda: None, get_temp=lambda: DEFAULT_TEMP_NUMBER,
-          get_inbox=lambda: "") -> Optional[int]:
+          get_inbox=lambda: "", get_current=lambda: None) -> Optional[int]:
     """Запускает мост в фоне. Возвращает порт или None, если все порты заняты."""
     global _server
     handler = type("Handler", (_Handler,), {"db": db, "get_period": staticmethod(get_period),
                                             "get_temp": staticmethod(get_temp),
-                                            "get_inbox": staticmethod(get_inbox)})
+                                            "get_inbox": staticmethod(get_inbox),
+                                            "get_current": staticmethod(get_current)})
     for port in PORTS:
         try:
             _server = ThreadingHTTPServer(("127.0.0.1", port), handler)
