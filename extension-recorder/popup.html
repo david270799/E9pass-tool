@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><title>E9pay — запись</title>
+<style>
+  body{margin:0;width:320px;padding:16px;box-sizing:border-box;background:#121212;color:#fff;font:14px/1.45 "Segoe UI","Malgun Gothic",sans-serif}
+  h1{font-size:16px;margin:0 0 6px} p{margin:0 0 12px;color:#b3b3b3;font-size:13px}
+  button{width:100%;border:0;border-radius:9px;padding:11px;font:inherit;font-weight:700;cursor:pointer;background:#F5C518;color:#121212}
+  #stop{background:#E5484D;color:#fff} #again{background:transparent;color:#fff;border:1px solid #555;margin-top:8px}
+  .row{display:flex;gap:8px;margin-bottom:12px} .row button{width:auto;background:#2a2a2a;color:#fff}
+  input{flex:1;min-width:0;background:#1e1e1e;color:#fff;border:1px solid #444;border-radius:8px;padding:9px;font:inherit}
+  [hidden]{display:none!important}
+</style></head><body>
+<h1>Запись действий</h1>
+<p id="state"></p>
+<div class="row" id="noteRow"><input id="note" placeholder="Пояснение: что делаю сейчас"><button id="add">Добавить</button></div>
+<button id="start">● Начать запись</button>
+<button id="stop">■ Остановить и сохранить</button>
+<button id="again">Сохранить последнюю запись еще раз</button>
+<script src="popup.js"></script>
+</body></html>

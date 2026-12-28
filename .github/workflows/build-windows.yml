@@ -52,6 +52,7 @@ jobs:
         run: |
           Copy-Item -Recurse models dist/E9pay/models
           Copy-Item -Recurse extension dist/E9pay/extension
+          Copy-Item -Recurse extension-recorder dist/E9pay/extension-recorder
           New-Item -ItemType Directory -Force dist/E9pay/selftest | Out-Null
           Copy-Item tests/fixtures/sample_front.jpg dist/E9pay/selftest/
           Copy-Item tests/fixtures/rar5-solid.rar dist/E9pay/selftest/

@@ -20,7 +20,7 @@ stray = []
 class Watch(QObject):
     def eventFilter(self, obj, ev):
         if ev.type() == QEvent.Show and obj.isWidgetType() and obj.isWindow() and not isinstance(obj, QMenu):
-            if obj.objectName() != "qtooltip_label" and obj.__class__.__name__ not in ("MainWindow", "QDialog", "TrainDialog", "ClientDataWindow", "LogoBubble"):
+            if obj.objectName() != "qtooltip_label" and obj.__class__.__name__ not in ("MainWindow", "QDialog", "TrainDialog", "SetupDialog", "ClientDataWindow", "LogoBubble"):
                 stray.append(f"{obj.__class__.__name__} {getattr(obj, 'text', lambda: '')()!r}")
         return False
 w = Watch(); app.installEventFilter(w)
@@ -48,6 +48,8 @@ for key, b in dash.filter_buttons.items():
 dash._shift(1); app.processEvents(); dash._shift(-1); app.processEvents()
 win.set_more_open(True); app.processEvents(); win.set_more_open(False); app.processEvents()
 win.toggle_sidebar(); app.processEvents(); win.toggle_sidebar(); app.processEvents()
+from e9pass.ui.hometax_dialog import SetupDialog
+sd = SetupDialog(win); sd.show(); app.processEvents(); sd.close()
 win.show_client_data(); app.processEvents(); win.client_data.open_client(ids[0]); app.processEvents()
 win.client_data.to_bubble(); app.processEvents(); win.client_data.restore_from_bubble(); app.processEvents()
 from e9pass.ui.train_dialog import TrainDialog

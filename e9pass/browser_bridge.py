@@ -95,6 +95,7 @@ class _Handler(BaseHTTPRequestHandler):
     db: Database = None
     get_period = staticmethod(lambda: None)
     get_temp = staticmethod(lambda: DEFAULT_TEMP_NUMBER)
+    get_inbox = staticmethod(lambda: "")
 
     def log_message(self, *_args):  # не пишем запросы в консоль
         pass
@@ -152,6 +153,13 @@ class _Handler(BaseHTTPRequestHandler):
                     self._send(404, {"error": "not found"})
                 else:
                     self._send(200, form_data(c, self.get_temp()))
+            elif url.path == "/hometax/folder":   # выгрузка Хомтакса: куда сохраняется и нет ли там старых файлов
+                from . import hometax
+                folder = self.get_inbox()
+                self._send(200, {"folder": folder, "leftovers": hometax.leftovers(folder) if folder else []})
+            elif url.path == "/hometax/saved":
+                from . import hometax
+                self._send(200, {"saved": hometax.is_saved(self.get_inbox(), q.get("name", [""])[0])})
             else:
                 self._send(404, {"error": "unknown"})
         except Exception as e:  # noqa: BLE001
@@ -162,11 +170,13 @@ class _Handler(BaseHTTPRequestHandler):
 _server: Optional[ThreadingHTTPServer] = None
 
 
-def start(db: Database, get_period=lambda: None, get_temp=lambda: DEFAULT_TEMP_NUMBER) -> Optional[int]:
+def start(db: Database, get_period=lambda: None, get_temp=lambda: DEFAULT_TEMP_NUMBER,
+          get_inbox=lambda: "") -> Optional[int]:
     """Запускает мост в фоне. Возвращает порт или None, если все порты заняты."""
     global _server
     handler = type("Handler", (_Handler,), {"db": db, "get_period": staticmethod(get_period),
-                                            "get_temp": staticmethod(get_temp)})
+                                            "get_temp": staticmethod(get_temp),
+                                            "get_inbox": staticmethod(get_inbox)})
     for port in PORTS:
         try:
             _server = ThreadingHTTPServer(("127.0.0.1", port), handler)

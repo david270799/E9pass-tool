@@ -93,6 +93,12 @@ class MainWindow(QMainWindow):
                                  "нажал на поле, и оно скопировано")
         nav_lay.addWidget(self.data_btn)
         self.more_items.append(self.data_btn)
+        self.hometax_btn = button("⎙   Хомтакс → PDF", on_click=self.open_hometax)
+        self.hometax_btn.setObjectName("NavButton")
+        self.hometax_btn.setToolTip("Chrome для Хомтакса: все 근로소득지급명세서 клиента сохраняются "
+                                    "в общую папку как 25, 25-1, 24…")
+        nav_lay.addWidget(self.hometax_btn)
+        self.more_items.append(self.hometax_btn)
         self.client_data = None
         self.ext_btn = button("🧩  Расширение Chrome", flat=True, on_click=self.show_extension)
         self.ext_btn.setStyleSheet(f"QPushButton{{color:{theme.MUTED};text-align:left;}}"
@@ -191,6 +197,10 @@ class MainWindow(QMainWindow):
             self.client_data.close()
         super().closeEvent(e)
 
+    def open_hometax(self):
+        from .hometax_dialog import open_hometax
+        open_hometax(self)
+
     def show_client_data(self):
         from .client_data import ClientDataWindow
         if self.client_data is None:
@@ -223,6 +233,8 @@ class MainWindow(QMainWindow):
         self.collapse_btn.setText("»" if collapsed else "«  Свернуть меню")
         self.ext_btn.setText("🧩" if collapsed else "🧩  Расширение Chrome")
         self.data_btn.setText("▤" if collapsed else "▤   Данные клиентов")
+        self.hometax_btn.setText("⎙" if collapsed else "⎙   Хомтакс → PDF")
+        self.hometax_btn.setStyleSheet("text-align:center;padding:10px 0;" if collapsed else "")
         if hasattr(self, "more_open"):
             self.set_more_open(self.more_open)
         self.data_btn.setToolTip("Данные клиентов" if collapsed else self.data_btn.toolTip())
@@ -388,7 +400,9 @@ def main():
     # связь с расширением Chrome (только 127.0.0.1, только наше расширение)
     from .. import browser_bridge
     from .extension_dialog import temp_number
-    win.bridge_port = browser_bridge.start(db, get_period=lambda: win.state.period, get_temp=temp_number)
+    from .state import inbox_folder
+    win.bridge_port = browser_bridge.start(db, get_period=lambda: win.state.period, get_temp=temp_number,
+                                           get_inbox=inbox_folder)
     sys.exit(app.exec())
 
 

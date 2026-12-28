@@ -1,0 +1,15 @@
+{
+  "manifest_version": 3,
+  "name": "E9pay — запись действий",
+  "version": "1.0.0",
+  "description": "Записывает, на какие кнопки вы нажимаете на сайте, чтобы это можно было автоматизировать. Имена, номера и пароли не записываются. Файл остается на этом компьютере.",
+  "icons": { "128": "icon128.png", "48": "icon48.png", "16": "icon16.png" },
+  "action": { "default_popup": "popup.html", "default_title": "E9pay — запись действий" },
+  "background": { "service_worker": "background.js" },
+  "permissions": ["storage", "scripting", "downloads", "unlimitedStorage"],
+  "host_permissions": ["http://*/*", "https://*/*"],
+  "content_scripts": [
+    { "matches": ["http://*/*", "https://*/*"], "js": ["record.js"], "run_at": "document_start",
+      "all_frames": true, "match_about_blank": true }
+  ]
+}
