@@ -29,6 +29,24 @@
     async gate() { while (route && route.paused) await sleep(500); },   // здесь можно остановиться на паузу
     flag: (name) => { if (route) route.flags[name] = true; return send({ t: "flag", name }); },
     async next(stay, skip) { asked = null; await R.gate(); await send({ t: "goto", stay, skip }); await refresh(); },
+    // Регистрация сертификата: вписать номер ID-карты клиента маршрута в два пустых поля. true — вписан
+    async idCard(first, second) {
+      if (!route || first.value || second.value) return false;
+      const d = await send({ t: "idcard" });
+      if (!d || !d.a) {
+        if (d && d.missing) R.need("Сайт просит номер ID-карты, а в E9pay он не заполнен. Впишите его сами.");
+        return false;
+      }
+      for (const [el, value] of [[first, d.a], [second, d.b]]) {
+        await pace();
+        el.focus();
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(el, value);
+        for (const t of ["input", "keyup", "change"]) el.dispatchEvent(new Event(t, { bubbles: true }));
+        el.blur();
+      }
+      await sleep(300);
+      return first.value.replace(/\D/g, "") === d.a && second.value.length >= 7;
+    },
     hide(on) { if (panel) panel.host.style.display = on ? "none" : ""; },  // на время скриншота
   };
 

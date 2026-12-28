@@ -5,7 +5,8 @@
   if (window.top !== window || document.getElementById("e9pay-nhis")) return;
   const R = window.__e9payRoute;                // общая полоска этапов
   const PAGE = "/nhis/minwon/jpAea00401.do";
-  if (location.pathname !== PAGE && !/^\/nhis\/(index\.do|etc\/personalLoginPage\.do)?$/.test(location.pathname)) return;
+  const SIGN = /^\/nhis\/etc\/(personalSignLoginNew|regPersonalSignNew)\.do$/;   // регистрация сертификата
+  if (location.pathname !== PAGE && !SIGN.test(location.pathname) && !/^\/nhis\/(index\.do|etc\/personalLoginPage\.do)?$/.test(location.pathname)) return;
   const send = (m) => chrome.runtime.sendMessage({ app: "nhis", ...m }).catch(() => null);
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const seen = (el) => !!el && el.getClientRects().length > 0;
@@ -31,6 +32,7 @@
     <div class="box"><div class="head"><b>E9pay: страховка</b><button class="min" title="Скрыть панель">–</button></div>
       <button class="go">Скачать страховку</button><div class="msg"></div></div><button class="pill" title="Показать панель" hidden>E9pay</button>`;
   document.documentElement.appendChild(host);
+  if (SIGN.test(location.pathname)) host.style.display = "none";   // здесь скачивать нечего
   const $ = (c) => root.querySelector(c);
   $(".min").onclick = () => { $(".box").hidden = true; $(".pill").hidden = false; };
   $(".pill").onclick = () => { $(".box").hidden = false; $(".pill").hidden = true; };
@@ -103,6 +105,34 @@
     throw new Error("PDF не скачался за 90 секунд.");
   }
 
+  // Первый вход клиента: сайт просит зарегистрировать сертификат. Номер ID-карты впишу сам, сертификат и пароль — человек
+  let registered = null;
+  async function registration() {
+    const text = document.getElementById("modal-message"), ok = document.getElementById("modal-confirm");
+    if (/personalSignLoginNew/.test(location.pathname) && seen(ok) && text && /인증서/.test(text.textContent) && /등록/.test(text.textContent)) {
+      await R.pace();
+      ok.click();                               // «сертификат не зарегистрирован, зарегистрировать?»
+      return;
+    }
+    if (/regPersonalSignNew/.test(location.pathname)) {
+      const login = document.querySelector('#cms-content a[href*="personalLoginPage.do"]');
+      if (seen(login) && registered !== login) { registered = login; await R.pace(); login.click(); }
+      return;
+    }
+    const a = document.getElementById("juminNo1"), b = document.getElementById("juminNo2");
+    if (!seen(a) || !seen(b) || registered === a) return;
+    registered = a;
+    if (!(await R.idCard(a, b))) return;
+    const go = [...document.querySelectorAll('#Register-Certificate button[onclick*="regSign"]')].find(seen);
+    const say = "Номер ID-карты введен. Выберите сертификат клиента и введите пароль.";
+    if (!go) { R.need(`${say} Сначала нажмите «인증서선택».`); return; }
+    await R.pace();
+    await R.gate();
+    if (!R.on("nhis")) return;
+    go.click();
+    R.need(say);
+  }
+
   // Маршрут: дождаться входа и начать самому
   async function follow() {
     await R.ready;
@@ -110,12 +140,13 @@
     while (true) {
       await sleep(1000);
       if (!R.on("nhis")) continue;
-      const inside = location.pathname !== "/nhis/etc/personalLoginPage.do" && location.pathname !== "/nhis/"
+      await registration();
+      const inside = !SIGN.test(location.pathname) && location.pathname !== "/nhis/etc/personalLoginPage.do" && location.pathname !== "/nhis/"
         && ![...document.querySelectorAll("button, a")].some((e) => e.textContent.trim() === "회원가입" && seen(e));
       if (!inside) {
         if (!R.route.flags.nhisLogin) await R.flag("nhisLogin");       // вход на глазах у маршрута — значит, свежий
         const text = `Войдите на nhis.or.kr с сертификатом клиента: ${R.route.name}. Если сайт попросит зарегистрировать сертификат — зарегистрируйте.`;
-        if (last !== text) { last = text; R.need(text); }
+        if (last !== text && !registered) { last = text; R.need(text); }
         continue;
       }
       if (!R.route.flags.nhisLogin) {           // уже был вход: возможно, прошлого клиента

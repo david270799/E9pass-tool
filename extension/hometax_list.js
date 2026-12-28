@@ -425,11 +425,38 @@
 
   // Маршрут: дождаться входа, проверить, что вошел нужный человек, скачать все и перейти к страховке
   let problem = "", result = null, routing = false;
+
+  // Страница «공동·금융인증서 등록» (первый вход клиента): номер ID-карты в раздел «개인» и «등록하기»
+  let registered = null;                        // поле, которое уже заполняли: второй раз не трогаем
+  async function registration() {
+    if (!all("h2, h3, .w2textbox").some((e) => seen(e) && /인증서등록$/.test(ko(e.textContent)))) return;
+    // самый маленький блок, где есть подпись «주민등록번호» и два видимых поля
+    const inputs = (root) => all("input", root).filter((e) => seen(e) && /^(text|password|tel|number)$/.test(e.type));
+    const label = all("label, dt, th, span, div, p").find((e) => seen(e) && ko(e.textContent) === "주민등록번호");
+    let block = label;
+    while (block && inputs(block).length < 2) block = block.parentElement;
+    const pair = block ? inputs(block) : [];
+    if (pair.length !== 2 || /사업자등록번호/.test(block.textContent) || registered === pair[0]) return;
+    registered = pair[0];
+    if (!(await R.idCard(pair[0], pair[1]))) return;
+    const a = pair[0].getBoundingClientRect(), b = pair[1].getBoundingClientRect();
+    const go = all("a, button, input[type=button]").find((e) => {   // кнопка под этими полями, а не под «사업자»
+      const r = e.getBoundingClientRect(), x = r.left + r.width / 2;
+      return seen(e) && ko(e.textContent || e.value) === "등록하기" && r.top > a.bottom && x > a.left - 80 && x < b.right + 80;
+    });
+    const text = "Номер ID-карты введен. Выберите сертификат клиента и введите пароль.";
+    if (!go) return R.need(`${text} Сначала нажмите «등록하기».`);
+    await R.pace();
+    await R.gate();
+    if (!R.on("hometax")) return;
+    go.click();
+    R.need(`${text} После регистрации войдите с этим сертификатом.`);
+  }
   async function follow() {
     const name = R.route.name, words = name.toUpperCase().split(/[^A-Z]+/).filter((w) => w.length > 2);
     if (!byId(HOME)) {
       R.need(`Войдите в Хомтакс с сертификатом клиента: ${name}.`);
-      while (!byId(HOME)) { if (!R.on("hometax")) return; await sleep(700); }
+      while (!byId(HOME)) { if (!R.on("hometax")) return; await registration(); await sleep(700); }
       await sleep(2500);                       // главная после входа дорисовывается
     }
     if (!panel) draw();

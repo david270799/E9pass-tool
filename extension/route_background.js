@@ -109,9 +109,17 @@ async function routeLogout() {
   }
 }
 
+async function routeIdCard(sender) {
+  const route = await routeLoad(), host = new URL(sender.url).hostname;
+  const place = { hometax: /^(www\.)?hometax\.go\.kr$/, nhis: /^www\.nhis\.or\.kr$/ }[route && route.step];
+  if (!place || !place.test(host) || sender.frameId !== 0) return {};
+  const d = await ask("/client/" + Number(route.id));
+  return d && /^\d{6}$/.test(d.rrn1) && /^\d{7}$/.test(d.rrn2) ? { a: d.rrn1, b: d.rrn2 } : { missing: true };
+}
+
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   if (!msg || msg.app !== "route" || !sender.tab) return false;
-  inOrder(() => routeHandle(msg, sender.tab.id)).then(reply, (e) => reply({ error: String(e) }));
+  inOrder(() => (msg.t === "idcard" ? routeIdCard(sender) : routeHandle(msg, sender.tab.id))).then(reply, (e) => reply({ error: String(e) }));
   return true;
 });
 chrome.notifications.onClicked.addListener(() => inOrder(() => routeHandle({ t: "show" }, null)));
