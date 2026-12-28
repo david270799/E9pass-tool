@@ -18,7 +18,9 @@ from typing import List, Optional
 from . import config
 from .browser_bridge import EXTENSION_ID
 
-START_URL = "https://hometax.go.kr/"
+START_URLS = ("https://e9pay.signra.com:4433/web-signra/main.sg",
+              "https://webra.signgate.com/certmng/certmng/usrsch/usrSchList.sg",
+              "https://hometax.go.kr/", "https://www.nhis.or.kr/nhis/index.do")
 NAME = re.compile(r"\d{1,2}(-\d{1,2})?")                     # 25, 25-1; 1, 2; 01, 02
 _OURS = re.compile(r"\d{1,2}(-\d{1,2})?\.pdf|Screenshot \d\.png", re.I)
 
@@ -78,7 +80,7 @@ def extension_installed(profile: Optional[Path] = None) -> bool:
 
 
 def write_preferences(folder: Path, profile: Optional[Path] = None):
-    """Настройки профиля: принтер «Сохранить как PDF», папка, всплывающие окна Хомтакса разрешены."""
+    """Настройки профиля: принтер «Сохранить как PDF», папка, всплывающие окна рабочих сайтов разрешены."""
     path = (profile or profile_dir()) / "Default" / "Preferences"
     prefs = _read(path)
     pdf = {"id": "Save as PDF", "origin": "local", "account": ""}
@@ -87,21 +89,23 @@ def write_preferences(folder: Path, profile: Optional[Path] = None):
         "isHeaderFooterEnabled": False, "isCssBackgroundEnabled": True})}
     prefs.setdefault("savefile", {})["default_directory"] = str(folder)
     exceptions = prefs.setdefault("profile", {}).setdefault("content_settings", {}).setdefault("exceptions", {})
-    exceptions.setdefault("popups", {})["https://[*.]hometax.go.kr:443,*"] = {"setting": 1}
+    for site in ("[*.]hometax.go.kr:443", "[*.]signra.com:4433", "webra.signgate.com:443"):
+        exceptions.setdefault("popups", {})[f"https://{site},*"] = {"setting": 1}
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(prefs, ensure_ascii=False), encoding="utf-8")
 
 
 def launch(chrome: Optional[Path] = None):
-    """Открыть Хомтакс в отдельном Chrome. Уже открыт — просто новая вкладка в нем же."""
+    """Открыть отдельный Chrome с вкладками KICA, RA, Хомтакс и nhis. Уже открыт — только вкладка KICA."""
     chrome = chrome or find_chrome()
     if not chrome:
         raise FileNotFoundError("Google Chrome не найден на этом компьютере.")
-    if not is_running():
+    running = is_running()
+    if not running:
         write_preferences(staging_dir())  # работающий Chrome перезаписал бы файл своими настройками
     subprocess.Popen([str(chrome), f"--user-data-dir={profile_dir()}", "--kiosk-printing",
                       "--no-first-run", "--no-default-browser-check",
-                      "--disable-backgrounding-occluded-windows", START_URL])
+                      "--disable-backgrounding-occluded-windows", *(START_URLS[:1] if running else START_URLS)])
 
 
 # ------------------------------------------------------------ проверка сохраненных файлов
@@ -114,10 +118,21 @@ def leftovers(folder: str) -> List[str]:
         return []
 
 
-def begin():
-    """Перед новым документом: убрать то, что осталось от неудачного прошлого."""
+def begin(first: bool = False):
+    """Перед новым документом: убрать то, что осталось от неудачного прошлого.
+
+    first — начало выгрузки: файлы здесь напечатал сам человек (заявление KICA), их — в «Загрузки».
+    """
     for f in staging_dir().glob("*.pdf"):
-        f.unlink(missing_ok=True)
+        if first:
+            down = Path.home() / "Downloads"
+            down.mkdir(exist_ok=True)
+            target, n = down / f.name, 1
+            while target.exists():
+                target, n = down / f"{f.stem} ({n}){f.suffix}", n + 1
+            shutil.move(str(f), target)
+        else:
+            f.unlink(missing_ok=True)
 
 
 def _complete(path: Path) -> bool:

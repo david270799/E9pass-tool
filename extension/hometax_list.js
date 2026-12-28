@@ -13,13 +13,14 @@
   const ko = (s) => (s || "").replace(/[^가-힣]/g, "");
   const text = (el) => (el ? el.textContent.replace(/\s+/g, " ").trim() : "");
 
+  const R = window.__e9payRoute;                // общая полоска этапов
   const FRAME = "mf_txppWframe_";
   const MY = FRAME + "iLinkFrame_UTXPPBAD23_wframe";     // окно «나의 홈택스»
   const LIST = MY + "_contNon_";
   const TAX = FRAME + "UTERNAAZ0Z31_wframe";             // окно «신고내역 조회»
   const HOME = FRAME + "iLinkFrame_info_link_a2";        // второй блок на главной
 
-  let running = false, stop = false, panel = null;
+  let running = false, stop = false, panel = null, firstDocument = true;
   const done = new Map();                       // имя → строка сайта: что уже сохранено в этой выгрузке
   let files = [];                               // что лежит в общей папке
 
@@ -39,6 +40,7 @@
       const ok = all('input[id$="_btn_confirm"]').find(seen);
       if (ok) {
         const p = byId(ok.id.replace(/btn_confirm$/, "tbx_message")), m = text(p);
+        await R.pace();
         ok.click();
         if (/없습니다/.test(m)) empty = true;
         else if (m && !/완료/.test(m)) throw new Error("сайт: " + m);
@@ -65,16 +67,21 @@
   // ------------------------------------------------------------ скриншот и документ
   async function screenshot(n) {
     panel.host.style.display = "none";
+    R.hide(true);
     await sleep(150);
     const name = `Screenshot ${n}.png`;
     const r = await send({ t: "screen", n, replace: done.has(name) });
     panel.host.style.display = "";
+    R.hide(false);
     if (!r || !r.ok) throw new Error("скриншот не сохранился");
     done.set(name, "");
   }
 
   async function one(kind, name, open, show, pick = 0) {
-    await send({ t: "start", kind, name, pick });
+    await R.gate();
+    await send({ t: "start", kind, name, pick, first: firstDocument });
+    firstDocument = false;
+    await R.pace();
     open();
     const limit = { open: 60, popup: kind === "tax" ? 260 : 120, printed: kind === "tax" ? 300 : 150 };
     let stage = "open", step = "", count = null, since = Date.now(), res = null;
@@ -91,7 +98,7 @@
       }
     }
     await send({ t: "end" });
-    await sleep(700);
+    await R.pace();
     return res;
   }
 
@@ -153,18 +160,21 @@
       const opened = () => byId(MY + "_trigger1");
       for (let k = 0; k < 4 && !seen(opened()); k++) {
         if (front) { front.click(); await sleep(2000); }
+        await R.pace();
         if (!seen(opened())) block.click();
         await visible(opened, 6);
       }
       if (!seen(opened())) throw new Error("«나의 홈택스» не открылась");
     }
     const a = await until(item, 20, "пункт меню не найден");
+    await R.pace();
     if (!seen(a)) {
       const group = a.closest('[id^="menu_fir_li_"]');
       const head = group && group.querySelector('[id^="menu_fir_a_"]');
       if (head) head.click();
       await visible(item, 6);
     }
+    await R.pace();
     item().click();
   }
   function closeMyPage() { const b = byId(MY + "_trigger1"); if (seen(b)) b.click(); }
@@ -192,8 +202,9 @@
       const kind = await visible(() => byId(LIST + "selectbox4"), 20, "страница не открылась");
       await sleep(1000);
       select(byId(LIST + "selectboxYear"), "전체");
+      await R.pace();
       select(kind, "근로소득지급명세서");
-      await sleep(300);
+      await R.pace();
       byId(LIST + "trigger1").click();
       await results(payRows, MY);
       const more = missing(MY, payRows().length);
@@ -213,9 +224,12 @@
     } },
     { n: 3, title: "환급금 за 5 лет", files: "скриншот", async run() {
       closeMyPage();
+      await R.pace();
       (await until(() => topMenu("납부고지환급"), 5, "меню сайта не найдено")).click();
       const item = () => all(`[id^="${FRAME}gen_menu2ndCatalog_"][id$="_btn_menu3nd"]`).find((a) => ko(text(a)) === "환급금상세조회" && seen(a));
-      (await until(item, 15, "«환급금 상세조회» не найдена")).click();
+      const refund = await until(item, 15, "«환급금 상세조회» не найдена");
+      await R.pace();
+      refund.click();
       const from = await visible(() => byId(FRAME + "calStrtDt_input"), 20, "страница не открылась");
       await sleep(1200);
       const digits = (s) => s.replace(/\D/g, "");
@@ -229,6 +243,7 @@
       from.blur();
       await sleep(500);
       if (digits(from.value) !== start) throw new Error("дата не ввелась");
+      await R.pace();
       byId(FRAME + "btnSearch").click();
       const list = await results(refundRows, "mf_txppWframe", true);
       window.scrollTo(0, 0);
@@ -237,25 +252,28 @@
     } },
     { n: 4, kind: "tax", title: "종합소득세 신고내역", files: "01, 02, 03…", async run() {
       closeMyPage();
+      await R.pace();
       if (!seen(byId(FRAME + "btnRtnInqr"))) {
         (await until(() => topMenu("세금신고"), 5, "меню сайта не найдено")).click();
         const group = await until(() => all('[id^="menu_41_grp_"] a').find((a) => ko(text(a)) === "종합소득세신고"), 10, "«종합소득세 신고» не найдена");
-        await sleep(500);
+        await R.pace();
         group.click();
         // пункт вида «○○○○○○○(○○○○∙○○∙○○∙○○○○∙…)» в этом разделе
         const box = group.closest("li") || document;
         const item = () => all('a[id^="menuAtag_"]', box).find((a) => /^[가-힣]{7}\([가-힣]{4}[^가-힣][가-힣]{2}[^가-힣][가-힣]{2}[^가-힣][가-힣]{4}/.test(text(a)));
-        (await until(item, 10, "пункт «종합소득세» не найден")).click();
+        const tax = await until(item, 10, "пункт «종합소득세» не найден");
+        await R.pace();
+        tax.click();
       }
       (await until(() => byId(FRAME + "btnRtnInqr"), 25, "страница не открылась"));
       await sleep(1500);
       byId(FRAME + "btnRtnInqr").click();
       const five = await visible(() => byId(TAX + "_btnSch5Year_UTERNAAZ31"), 20, "«신고내역 조회» не открылась");
-      await sleep(1000);
+      await R.pace();
       five.click();
       const open = TAX + "_ntplInfpYn_UTERNAAZ31_input_0";              // 정보 공개여부: 여
       if (byId(open) && !byId(open).checked) (document.querySelector(`label[for="${open}"]`) || byId(open)).click();
-      await sleep(500);
+      await R.pace();
       byId(TAX + "_trigger70_UTERNAAZ31").click();
       await results(taxRows, TAX);
       const more = missing(TAX, taxRows().length);
@@ -363,6 +381,8 @@
   }
 
   async function run() {
+    const say = (t) => { panel.msg.textContent = t; problem = t; };   // что помешало начать — для маршрута
+    problem = "";
     const chosen = STAGES.filter((s) => s.box.checked);
     if (!chosen.length) return say("Отметьте хотя бы один раздел.");
     const f = await send({ t: "folder" });
@@ -394,12 +414,50 @@
     running = false; button();
     STAGES.forEach((s) => { if (failed.length) s.box.checked = failed.includes(s); });   // повторить только неудачное
     if (!failed.length) done.clear();
-    say(notes.join("\n"));
+    panel.msg.textContent = notes.join("\n");
+    result = { failed: failed.length, notes, stop };
+    if (R.on("hometax")) return;               // дальше решает маршрут
     const lines = chosen.map((x) => `${x.n}. ${x.title}: ${x.state.textContent}`).join("\n");
     if (stop) finished("Остановлено", lines, true);
     else if (failed.length) finished("Готово не все", `${lines}\n\nОтмечены разделы, которые нужно повторить. Нажмите «Скачать все» еще раз.`, true);
     else finished("✓ Сделано", `${lines}\n\nТеперь в E9pay откройте клиента и нажмите «Забрать».`);
   }
 
-  setInterval(() => { if (!panel && (byId(HOME) || seen(byId(MY + "_trigger1")))) draw(); }, 1000);
+  // Маршрут: дождаться входа, проверить, что вошел нужный человек, скачать все и перейти к страховке
+  let problem = "", result = null, routing = false;
+  async function follow() {
+    const name = R.route.name, words = name.toUpperCase().split(/[^A-Z]+/).filter((w) => w.length > 2);
+    if (!byId(HOME)) {
+      R.need(`Войдите в Хомтакс с сертификатом клиента: ${name}.`);
+      while (!byId(HOME)) { if (!R.on("hometax")) return; await sleep(700); }
+      await sleep(2500);                       // главная после входа дорисовывается
+    }
+    if (!panel) draw();
+    await R.work();
+    const header = document.body.innerText.toUpperCase();
+    if (!words.length || !header.includes(words[0])) {
+      if (await R.need(`Не вижу на странице имя «${name}». Проверьте, что вошли именно под этим клиентом.`, ["Да, это он", "Войду заново"]) === 1) {
+        R.need(`Выйдите и войдите под клиентом: ${name}.`);
+        while (byId(HOME) && R.on("hometax")) await sleep(700);
+        return;
+      }
+    }
+    while (R.on("hometax")) {
+      await R.gate();
+      result = null;
+      await run();
+      if (!R.on("hometax")) return;
+      if (result && !result.failed) {
+        if (result.notes.length) await R.need(`${result.notes.join("\n")}`, ["Понятно, дальше"]);
+        return R.next();
+      }
+      const text = problem || `Скачалось не все:\n${STAGES.filter((s) => s.box.checked).map((s) => `${s.n}. ${s.title}: ${s.state.textContent}`).join("\n")}`;
+      if (await R.need(text, ["Повторить", "Дальше без них"]) === 1) return R.next(false, true);
+      if (!byId(HOME) && !seen(byId(MY + "_trigger1"))) await R.need("Откройте главную страницу Хомтакса (логотип вверху).", ["Открыл"]);
+    }
+  }
+  setInterval(() => {
+    if (!panel && (byId(HOME) || seen(byId(MY + "_trigger1")))) draw();
+    if (R.on("hometax") && !routing && !running) { routing = true; follow().finally(() => { routing = false; }); }
+  }, 1000);
 })();

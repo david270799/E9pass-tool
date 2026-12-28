@@ -3,14 +3,18 @@
   if (window.top !== window || !location.pathname.endsWith("/popup.html")) return;
   const send = (m) => chrome.runtime.sendMessage({ app: "hometax", ...m }).catch(() => ({}));
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  // Пауза между действиями, 0,5–3 с: не торопить сайт и дать странице спокойно отработать прошлое нажатие
+  const pace = () => sleep(500 + Math.random() * 2500);
   const $ = (id) => { const e = document.getElementById(id); return e && e.getClientRects().length ? e : null; };
-  async function choose(id) {                   // переключатель: через подпись, как человек
+  async function choose(id) {                   // переключатель: через подпись
     const radio = document.getElementById(id);
-    if (radio.checked) return false;
+    if (radio.checked) return 0;
+    await pace();
+    const at = Date.now();                      // все, что загрузилось раньше, — еще прежний вид
     (document.querySelector(`label[for="${id}"]`) || radio).click();
     await sleep(300);
     if (!radio.checked) radio.click();
-    return true;
+    return at;
   }
 
   let what = null;
@@ -36,18 +40,19 @@
       const a = document.querySelector('[id*="group8_"] table a, .left table a, .left td a');
       if (a) a.click();
     });
-    let at = Date.now();
+    const at = await choose("mf_mskApplcYn_input_1");
     if (count === 1) {
-      await send({ t: "public", at: (await choose("mf_mskApplcYn_input_1")) ? at : 0 });
+      await send({ t: "public", at });
       return;
     }
     // несколько: сначала «공개», дождаться просмотрщика, потом нажать на нужного по счету
     await send({ t: "reveal", at });
-    if (await choose("mf_mskApplcYn_input_1")) {
+    if (at) {
       for (let i = 0, st = {}; i < 40 && !st.shown; i++) { await sleep(500); st = (await send({ t: "state" })) || {}; }
     }
     const a = people()[mine.pick];
     if (!a) return;
+    await pace();
     await send({ t: "public", at: Date.now() });
     for (const e of ["mousedown", "mouseup"]) a.dispatchEvent(new MouseEvent(e, { bubbles: true, cancelable: true, view: window }));
     a.click();
@@ -56,7 +61,7 @@
   if (what === "privacy") {
     await sleep(500);
     await choose("mf_ntplInfpYn_input_0");
-    await sleep(300);
+    await pace();
     await send({ t: "public", at: Date.now() });
     $("mf_trigger1").click();                   // «적용» — окно закроется само
   }
@@ -71,7 +76,7 @@
     const forms = () => [...document.querySelectorAll('input[type=checkbox][id^="mf_gen_FrmlList_"]')];
     if (forms().some((f) => !f.checked) && $("mf_trigger_FrmlChec")) { $("mf_trigger_FrmlChec").click(); await sleep(500); }
     await send({ t: "front" });
-    await sleep(500);
+    await pace();
     const unchecked = check || forms().some((f) => !f.checked);
     await send({ t: "confirm" });
     const accepted = () => document.documentElement.dataset.e9payBatch === "1";

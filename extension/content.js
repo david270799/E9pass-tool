@@ -143,6 +143,8 @@
 
   // ---------------------------------------------------------------- окна поиска сайта
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  // Пауза между действиями, 0,5–3 с: не торопить сайт и дать странице спокойно отработать прошлое нажатие
+  const pace = () => sleep(500 + Math.random() * 2500);
   // offsetParent у окон с position:fixed всегда null — смотрим на реальные размеры и стили
   const visible = (el) => {
     if (!el || !el.getClientRects().length) return false;
@@ -197,6 +199,7 @@
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, keyword);
     for (const type of ["input", "change"]) input.dispatchEvent(new Event(type, { bubbles: true }));
     const btn = layer.querySelector(btnSel);
+    await pace();
     if (btn) clickEl(btn);
     if (!(await waitFor(() => state() !== before, 4000)) && !links().length) {
       for (const t of ["keydown", "keypress", "keyup"]) {
@@ -229,6 +232,7 @@
       const hit = links.find((a) => ko && plain(parts(a)[1]) === ko) || links.find((a) => en && plain(parts(a)[2]) === en)
         || links.find((a) => en.length > 4 && plain(parts(a)[2]).startsWith(en));
       if (!hit) continue;
+      await pace();
       clickEl(hit);
       if (await waitFor(() => field.value, 4000)) return "готово";
     }
@@ -290,6 +294,7 @@
       const row = links.map((a) => a.closest("tr")).find((tr) => sameAddress(tr.innerText, d.address));
       if (!row) continue;
       const inRow = links.filter((a) => a.closest("tr") === row);
+      await pace();
       clickEl(inRow.find((a) => /신주소|도로명/.test(a.innerText)) || inRow[0]);
       if (!(await waitFor(() => zip.value, 4000))) continue;
       const detail = texts(fieldsFor(LABELS.address)).pop();
@@ -344,16 +349,33 @@
   };
 
   // Весь путь формы для панели на странице (kica.js): шаг 1 → «확인» → шаг 2 со страной и адресом
-  window.__e9payRun = async (data, say) => {
+  // Сообщение сайта в его окне («…를 입력하십시오»), если открыто
+  window.__e9paySiteError = () => {
+    const box = document.getElementById("validationMessage");
+    if (!visible(box)) return "";
+    return box.innerText.replace(/\s+/g, " ").replace(/^(\s*(레이어닫기|팝업닫기|닫기))+/, "")
+      .replace(/(\s+(확인|취소|닫기))+\s*$/, "").trim().slice(0, 200);
+  };
+  window.__e9payCloseSiteError = async () => {
+    const box = document.getElementById("validationMessage");
+    if (!visible(box)) return;
+    const b = [...box.querySelectorAll("a, button")].find((x) => x.textContent.trim() === "확인" && visible(x));
+    if (b) { clickEl(b); await sleep(500); }
+  };
+  window.__e9payRun = async (data, say, again) => {
+    await window.__e9payCloseSiteError();
+    if (again) {                                // данные исправили в E9pay: страну и адрес выбрать заново
+      for (const f of [...texts(fieldsFor(LABELS.country)), ...texts(fieldsFor(LABELS.address))]) f.value = "";
+    }
     const second = () => { const e = document.querySelector('input[name="ordPw"]'); return visible(e) && e; };
     window.__e9payFill(data);
     if (!second()) {
       say("Проверяю номер…");
-      await sleep(400);
+      await pace();
       const check = document.querySelector('input[type=button][title="주민등록번호유효성체크"]');
       if (!visible(check)) return [["Кнопка «확인» после номера", "не найдена"]];
       clickEl(check);
-      if (!(await waitFor(second, 20000))) return [["Номер", "сайт не пустил дальше — проверьте имя и номер"]];
+      if (!(await waitFor(second, 20000))) return [["Имя и номер", "сайт не пустил дальше" + (window.__e9paySiteError() ? ": " + window.__e9paySiteError() : " — проверьте имя и номер")]];
       await sleep(500);
       window.__e9payFill(data);
     }

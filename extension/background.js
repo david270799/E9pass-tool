@@ -57,7 +57,7 @@ async function handle(msg, sender) {
   }
   if (msg.t === "screen") return screenshot(sender.tab, msg);
   if (msg.t === "start") {                      // сейчас будет открыт документ name
-    await ask("/hometax/begin");
+    await ask("/hometax/begin" + (msg.first ? "?first=1" : ""));
     await save({ kind: msg.kind, name: msg.name, list: tab, tabs: [], main: null, stage: "open", pick: msg.pick || 0, count: null, revealAt: null, publicAt: null, batchAt: null, batchLoaded: false, shown: false, check: false, step: "жду окно" });
     return { ok: true };
   }
@@ -153,4 +153,4 @@ chrome.tabs.onCreated.addListener((t) => inOrder(async () => {
   await save(job);
 }));
 
-importScripts("nhis_background.js", "kica_background.js");
+importScripts("nhis_background.js", "kica_background.js", "route_background.js");

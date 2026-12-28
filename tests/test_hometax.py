@@ -56,3 +56,12 @@ def test_insurance_moves_only_nhis_pdf(tmp_path):
     assert hometax.insurance_leftovers(str(inbox)) == ["nhis.pdf"]
     src.write_bytes(b"%PDF-1.4 other %%EOF")
     assert not hometax.collect_insurance(str(inbox), str(src)) and src.exists()    # прошлая справка не затирается
+
+
+def test_first_begin_keeps_what_person_printed(tmp_path, monkeypatch):
+    monkeypatch.setattr(hometax, "staging_dir", lambda: tmp_path / "stage")
+    monkeypatch.setattr(hometax.Path, "home", staticmethod(lambda: tmp_path))
+    (tmp_path / "stage").mkdir()
+    (tmp_path / "stage" / "신청서.pdf").write_bytes(b"%PDF")
+    hometax.begin(first=True)
+    assert (tmp_path / "Downloads" / "신청서.pdf").exists() and not list((tmp_path / "stage").iterdir())

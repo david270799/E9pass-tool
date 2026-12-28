@@ -66,3 +66,11 @@ def test_current_client_for_page_panel(bridge):
     assert get(port, "/current", {})[0] == 403
     code, data = get(port, "/current", {"X-E9pay": "1"})
     assert code == 200 and data == {"id": None}
+
+
+def test_route_client_is_given_once(bridge):
+    port, cid = bridge
+    browser_bridge.start_route(cid)
+    assert get(port, "/route/take", {})[0] == 403                       # чужому не отдается и не тратится
+    assert get(port, "/route/take", {"X-E9pay": "1"})[1] == {"id": cid}
+    assert get(port, "/route/take", {"X-E9pay": "1"})[1] == {"id": None}

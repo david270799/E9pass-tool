@@ -3,6 +3,7 @@
 // Страница перезагружается посреди работы, поэтому шаг хранит nhis_background.js.
 (() => {
   if (window.top !== window || document.getElementById("e9pay-nhis")) return;
+  const R = window.__e9payRoute;                // общая полоска этапов
   const PAGE = "/nhis/minwon/jpAea00401.do";
   if (location.pathname !== PAGE && !/^\/nhis\/(index\.do|etc\/personalLoginPage\.do)?$/.test(location.pathname)) return;
   const send = (m) => chrome.runtime.sendMessage({ app: "nhis", ...m }).catch(() => null);
@@ -39,12 +40,18 @@
     $(".box").classList.toggle("ok", cls === "ok");
     $(".go").disabled = busy;
   }
-  async function fail(e) { await send({ t: "stop" }); say(e.message, "bad"); }
+  async function fail(e) {
+    await send({ t: "stop" });
+    say(e.message, "bad");
+    if (!R.on("nhis")) return;
+    if (await R.need(`Страховка: ${e.message}`, ["Повторить", "Закончить без нее"]) === 1) return R.next(false, true);
+    $(".go").click();
+  }
 
   $(".go").onclick = async () => {
     say("Начинаю…", "", true);
     const r = await send({ t: "start" });
-    if (!r || r.error) return say((r && r.error) || "Перезагрузите страницу (F5).", "bad");
+    if (!r || r.error) return fail(new Error((r && r.error) || "Перезагрузите страницу (F5)."));
     location.assign(PAGE);
   };
 
@@ -59,8 +66,9 @@
     if (job.step === "search") {
       say("Открываю список…", "", true);
       const b = await visible(() => button("fn_search"), 20, "Кнопка «검색» не найдена.");
-      await sleep(800);
+      await R.pace();
       await checkbox();
+      await R.pace();
       await send({ t: "step", step: "print" });
       b.click();
       await sleep(15000);                       // обычно страница за это время перезагружается
@@ -73,11 +81,12 @@
   async function print() {
     say("Заказываю справку…", "", true);
     const b = await visible(() => button("fn_print_local"), 25, "Кнопка «프린트 발급» не найдена: возможно, у клиента нет записей.");
-    await sleep(1000);
+    await R.pace();
     await checkbox();
+    await R.gate();
     b.click();
     const ok = await visible(() => document.getElementById("modal-confirm"), 15, "Сайт не спросил подтверждение.");
-    await sleep(400);
+    await R.pace();
     await send({ t: "step", step: "download" });
     ok.click();
     say("Жду PDF…", "", true);
@@ -86,12 +95,43 @@
       const st = await send({ t: "state" });
       if (st && st.done) {
         await send({ t: "stop" });
-        return st.saved ? say("✓ Сделано: nhis.pdf в общей папке. В E9pay нажмите «Забрать».", "ok")
-          : say(`PDF скачан в «Загрузки», но в общую папку не попал: ${st.why}`, "bad");
+        if (!st.saved) return fail(new Error(`PDF скачан в «Загрузки», но в общую папку не попал: ${st.why}`));
+        say("✓ Сделано: nhis.pdf в общей папке. В E9pay нажмите «Забрать».", "ok");
+        return R.on("nhis") ? R.next() : undefined;
       }
     }
     throw new Error("PDF не скачался за 90 секунд.");
   }
 
-  send({ t: "state" }).then((job) => { if (job && job.mine && !job.done && job.step !== "download") step(job).catch(fail); });
+  // Маршрут: дождаться входа и начать самому
+  async function follow() {
+    await R.ready;
+    let last = "";
+    while (true) {
+      await sleep(1000);
+      if (!R.on("nhis")) continue;
+      const inside = location.pathname !== "/nhis/etc/personalLoginPage.do" && location.pathname !== "/nhis/"
+        && ![...document.querySelectorAll("button, a")].some((e) => e.textContent.trim() === "회원가입" && seen(e));
+      if (!inside) {
+        if (!R.route.flags.nhisLogin) await R.flag("nhisLogin");       // вход на глазах у маршрута — значит, свежий
+        const text = `Войдите на nhis.or.kr с сертификатом клиента: ${R.route.name}. Если сайт попросит зарегистрировать сертификат — зарегистрируйте.`;
+        if (last !== text) { last = text; R.need(text); }
+        continue;
+      }
+      if (!R.route.flags.nhisLogin) {           // уже был вход: возможно, прошлого клиента
+        if (await R.need(`На nhis.or.kr уже выполнен вход. Это точно ${R.route.name}?`, ["Да, это он", "Нет, войду заново"]) === 1) {
+          await R.flag("nhisLogin");
+          return R.need(`Выйдите из nhis.or.kr и войдите под клиентом: ${R.route.name}.`);
+        }
+        await R.flag("nhisLogin");
+      }
+      await R.work();
+      await R.gate();
+      return $(".go").click();
+    }
+  }
+  send({ t: "state" }).then((job) => {
+    if (job && job.mine && !job.done && job.step !== "download") step(job).catch(fail);
+    else follow();
+  });
 })();

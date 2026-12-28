@@ -1,31 +1,31 @@
-"""«Хомтакс → PDF»: запуск отдельного Chrome и первая установка расширения в него."""
+"""«Открыть Chrome»: запуск отдельного Chrome с нужными вкладками и первая установка расширения в него."""
 
 from pathlib import Path
 
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QDialog, QFileDialog, QMessageBox
 
-from .. import hometax
+from .. import browser_bridge, hometax
 from .extension_dialog import extension_dir
 from .state import inbox_folder, set_inbox_folder
 from .widgets import button, hbox, label, vbox, wrap_label
 
 STEPS = (
-    "Это отдельный Chrome только для Хомтакса: печать в нем сразу сохраняется в PDF, без окна печати. "
+    "Это отдельный Chrome для KICA, Хомтакса и nhis.or.kr: печать в нем сразу сохраняется в PDF, без окна печати. "
     "Ваш обычный Chrome не меняется. Один раз в него нужно поставить расширение E9pay:\n\n"
     "1. Нажмите «Открыть Chrome» — путь к папке расширения скопируется сам.\n"
     "2. В адресной строке наберите  chrome://extensions  и нажмите Enter.\n"
     "3. Справа вверху включите «Режим разработчика».\n"
     "4. «Загрузить распакованное расширение» → вставьте путь (Ctrl+V) в поле «Папка» → «Выбор папки».\n"
-    "5. Обновите страницу Хомтакса (F5).")
-USE = ("Дальше для каждого клиента: войдите в Хомтакс и на главной странице нажмите «Скачать все» в панели "
-       "E9pay слева внизу. Когда закончит — откройте клиента в программе и нажмите «Забрать».")
+    "5. Обновите открытые страницы (F5).")
+USE = ("Дальше: откройте клиента в программе и нажмите «Открыть Chrome». Вверху страницы появится полоска этапов — "
+       "она сама ведет от заявки до страховки и пишет, когда нужны вы: согласие, подтверждение в RA, пароли.")
 
 
 class SetupDialog(QDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("Хомтакс → PDF")
+        self.setWindowTitle("Открыть Chrome")
         self.setFixedWidth(680)
         path = str(extension_dir())
         self.setLayout(vbox(
@@ -43,10 +43,10 @@ class SetupDialog(QDialog):
         super().accept()
 
 
-def open_hometax(parent):
+def open_chrome(parent, client_id=None):
     folder = inbox_folder()
     if not folder or not Path(folder).is_dir():
-        QMessageBox.information(parent, "Хомтакс → PDF", "Выберите общую папку документов — туда будут "
+        QMessageBox.information(parent, "Открыть Chrome", "Выберите общую папку документов — туда будут "
                                 "сохраняться PDF, и оттуда их заберет кнопка «Забрать».")
         folder = QFileDialog.getExistingDirectory(parent, "Общая папка документов", "")
         if not folder:
@@ -55,6 +55,7 @@ def open_hometax(parent):
     if not hometax.is_running() and not hometax.extension_installed() and SetupDialog(parent).exec() != QDialog.Accepted:
         return
     try:
+        browser_bridge.start_route(client_id)
         hometax.launch()
     except OSError as e:
-        QMessageBox.warning(parent, "Хомтакс → PDF", str(e))
+        QMessageBox.warning(parent, "Открыть Chrome", str(e))

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "E9pay — автозаполнение",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "Заполняет заявку KICA, сохраняет документы клиента с Хомтакса и справку nhis.or.kr. Работает с программой E9pay на этом компьютере, данные в интернет не отправляет.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAwtFkA/eEU66BHO4OoXR9F7s+4RlI65OvO10a5lGvujOTmsz4xQ2b4UXmM7HS4LRoDUJMaLRPYteD8aNXjW6auFwXahA3izMiQXlBGia5La/TLUHcsWPEyiOqXhfwMRymKJCBXVVJN3XqFjXOd0UaAe8v/B13DjMddN9KdPwT+ICkhJnySPudRgiokDEnWpBJ9KaWKO9lYaK/5FDcTDgdbEkfKtO0XFIcWJCf+4P/19ORi7BwsAeQLj1jaY+8ZG+lh9QZCESY5Eciu1EyzSuBKUzpWe78Vlm8CocHUSEyoy5eHPf+OVX5AkqSgxCSUospg2Qm91Xdc3XBf9yzgkeC+wIDAQAB",
   "icons": {
@@ -18,13 +18,28 @@
     "scripting",
     "storage",
     "downloads",
-    "contentSettings"
+    "contentSettings",
+    "notifications",
+    "browsingData"
   ],
   "host_permissions": [
     "http://127.0.0.1/*",
     "<all_urls>"
   ],
   "content_scripts": [
+    {
+      "matches": [
+        "https://*.signra.com/*",
+        "https://webra.signgate.com/*",
+        "https://hometax.go.kr/*",
+        "https://www.hometax.go.kr/*",
+        "https://www.nhis.or.kr/*"
+      ],
+      "js": [
+        "route.js"
+      ],
+      "run_at": "document_idle"
+    },
     {
       "matches": [
         "https://*.signra.com/*"
@@ -84,6 +99,15 @@
       ],
       "js": [
         "nhis.js"
+      ],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://webra.signgate.com/*"
+      ],
+      "js": [
+        "ra_login.js"
       ],
       "run_at": "document_idle"
     }

@@ -12,6 +12,7 @@
     for (let i = 0; i < sec * 4; i++) { const v = get(); if (v) return v; await sleep(250); }
     return null;
   }
+  const R = window.__e9payRoute;                // общая полоска этапов
   const page = location.pathname;
   const PAGES = { apply: /\/apply\/applyIndvdlIssue\.sg$/, main: /\/main\.sg$/, applied: /\/searchIndvdlApplyCompletion\.sg$/,
     code: /\/issue\/stepIsue\.sg$/, issue: /\/issue\/stepIsueCertIsue\.sg$/, issued: /\/issue\/stepIsueCmplt\.sg$/,
@@ -57,7 +58,7 @@
         .sort((a, b) => (b.id === r.current) - (a.id === r.current));     // открытый сейчас в E9pay — первым
       list.replaceChildren(...found.slice(0, 60).map((c) => {
         const b = button("", async () => {
-          const res = await send({ t: "choose", id: c.id });
+          const res = await chrome.runtime.sendMessage({ app: "route", t: "start", id: c.id }).catch(() => null);
           if (!res || res.error) return say((res && res.error) || "Не получилось.", other());
           start();
         }, c.id === r.current ? "c now" : "c");
@@ -70,18 +71,72 @@
     draw();
   }
 
-  async function fillForm(job) {
-    if (!seen(document.getElementById("devOrdrrNm"))) {
+  const FIXED = ["Исправил в E9pay — заполнить заново", "Исправил на сайте — дальше"];
+  const rows = (res) => res.map(([k, v]) => { const d = make("div", "r"); d.append(make("span", "", k), make("span", v === "готово" ? "ok" : "bad", v)); return d; });
+
+  async function fillForm(job, again) {
+    const form = () => seen(document.getElementById("devOrdrrNm"));
+    if (!form()) {
       say(`${job.name}\n\nОтметьте согласие (모두동의) и нажмите «확인» — дальше заполню сам.`, other());
-      if (!(await until(() => seen(document.getElementById("devOrdrrNm")), 900))) return;
+      R.need("Отметьте согласие с условиями (모두동의) и нажмите «확인».");
+      while (!form()) await sleep(400);         // сколько нужно
     }
+    await R.work();
+    await R.gate();
     say(`${job.name}\nЗаполняю…`);
-    const res = await window.__e9payRun(job.data, (t) => say(`${job.name}\n${t}`));
-    await send({ t: "set", set: { step: "filled", site: location.origin } });
-    const good = res.every((x) => x[1] === "готово");
-    say(`${job.name}\n${good ? "Все заполнено. Проверьте и нажмите «확인»." : "Проверьте отмеченное желтым:"}`,
-      ...res.map(([k, v]) => { const d = make("div", "r"); d.append(make("span", "", k), make("span", v === "готово" ? "ok" : "bad", v)); return d; }),
-      button("Заполнить еще раз", async () => { await send({ t: "set", set: { step: "fill" } }); start(); }, "link"), other());
+    const res = await window.__e9payRun(job.data, (t) => say(`${job.name}\n${t}`), again);
+    await send({ t: "set", set: { site: location.origin } });
+    const bad = res.filter((x) => x[1] !== "готово");
+    say(`${job.name}\n${bad.length ? "Проверьте отмеченное желтым:" : "Все заполнено."}`, ...rows(res), other());
+    if (bad.length) {
+      const i = await R.need(bad.map(([k, v]) => `${k}: ${v}`).join("\n"), FIXED);
+      if (i === 0) return refill();
+      if (i !== 1) return;                      // маршрут закончен — ничего не отправляем
+      if (!seen(document.querySelector('input[name="ordPw"]'))) return fillForm(job);
+    }
+    return submit(job);
+  }
+  async function refill() {                     // данные в программе изменились — взять их заново
+    const old = (await send({ t: "job" })) || {};
+    const res = await send({ t: "choose", id: R.route ? R.route.id : old.data.id });
+    if (!res || res.error) { await R.need((res && res.error) || "Данные из E9pay не получены.", ["Еще раз"]); return refill(); }
+    return fillForm((await send({ t: "job" })) || {}, true);
+  }
+
+  // Отправка: «확인» → «확인» → «신청». Сначала пять секунд, чтобы успеть нажать «Пауза»
+  async function submit(job) {
+    for (let i = 5; i > 0; i--) { say(`${job.name}\nВсе заполнено. Отправлю через ${i} с.\nЧтобы проверить — «Пауза» вверху.`, other()); await sleep(1000); await R.gate(); }
+    if (!R.on("apply")) return say(`${job.name}\nМаршрут остановлен. Отправьте заявку сами.`, other());
+    const second = () => { const b = document.querySelector("#pprsPrsntnSection .js-btn-step-confirm"); return seen(b) && b; };
+    const apply = () => { const b = document.getElementById("apply"); return seen(b) && b; };
+    const stuck = async (what) => {
+      const err = window.__e9paySiteError();
+      const i = await R.need(`${what}${err ? `\nСайт пишет: ${err}` : ""}\nИсправьте данные, спешить не нужно.`, FIXED);
+      return i === 0 ? refill() : i === 1 ? submit(job) : undefined;
+    };
+    say(`${job.name}\nОтправляю…`);
+    await window.__e9payCloseSiteError();      // прошлое сообщение сайта — чтобы не принять его за новое
+    if (!second() && !apply()) {
+      click(document.getElementById("aplyInfFormSubmit"));
+      if (!(await until(() => second() || apply() || window.__e9paySiteError(), 12)) || (!second() && !apply())) return stuck("Сайт не принял форму.");
+    }
+    if (!apply()) {
+      await R.pace();
+      click(second());
+      if (!(await until(apply, 12))) return stuck("Сайт не пропустил этап после формы.");
+    }
+    await R.pace();
+    const total = document.querySelector("#payInfForm .total-price dd");
+    if (!total || total.textContent.replace(/\D/g, "") !== "0") {
+      say(`${job.name}\nПроверьте сумму и отправьте заявку сами.`, other());
+      return R.need(`Сумма к оплате: ${total ? total.textContent.trim() : "не видна"}. Проверьте и нажмите «신청» сами.`);
+    }
+    await R.gate();
+    if (!R.on("apply")) return;
+    await send({ t: "set", set: { step: "filled" } });
+    click(apply());
+    await sleep(12000);                         // обычно открывается следующая страница
+    return stuck("Заявка не отправилась.");
   }
 
   // ---------------------------------------------------------------- RA
@@ -89,17 +144,19 @@
     say(`${job.name}\nИщу в RA…`);
     const type = document.getElementById("searchType"), q = document.getElementById("searchCont");
     const sub = document.getElementById("searchContSub"), go = document.getElementById("btnSearch");
-    if (!type || !q || !sub || !go) return say("Поля поиска не найдены.", other());
+    if (!type || !q || !sub || !go) return say("Сначала войдите в RA.", other());   // дальше — ra_login.js
+    await R.pace();
     const birth = [...type.options].find((o) => /생년월일/.test(o.textContent)) || type.options[1];
     type.value = birth.value;
     type.dispatchEvent(new Event("change", { bubbles: true }));
     q.value = job.birth;
     sub.value = job.name;
     await send({ t: "set", set: { step: "found" } });
+    await R.pace();
     click(go);
   }
   async function found(job) {
-    await sleep(500);
+    await R.pace();
     const rows = [...new Set([...document.querySelectorAll('a[onclick*="goDetail"]')].map((a) => a.closest("tr")))]
       .filter((tr) => tr && same(tr.innerText).includes(same(job.name)) && tr.innerText.includes(job.birth));
     if (rows.length === 1) {
@@ -107,6 +164,7 @@
       return click(rows[0].querySelector('a[onclick*="goDetail"]'));
     }
     await send({ t: "set", set: { step: "detail" } });   // дальше человек откроет нужную сам
+    R.need(rows.length ? `В RA заявок этого клиента: ${rows.length}. Откройте нужную.` : "Заявка в RA не найдена. Проверьте даты поиска или откройте ее сами.");
     say(rows.length ? `${job.name}\nНайдено заявок: ${rows.length}. Откройте нужную сами.` : `${job.name}\nЗаявка не найдена. Проверьте даты поиска.`,
       button("Искать еще раз", () => find(job)), other());
   }
@@ -115,12 +173,18 @@
     const nameCell = [...document.querySelectorAll("th")].find((th) => th.textContent.trim() === "이름");
     const shown = nameCell && nameCell.nextElementSibling;
     if (!cell || !shown) return say("Страница заявки не распознана.", other());
+    if (same(shown.textContent) !== same(job.name)) R.need(`Открыта заявка другого человека. Нужен: ${job.name}`);
     if (same(shown.textContent) !== same(job.name)) return say(`Открыта заявка другого человека.\nВыбран: ${job.name}`, other());
     say(`${job.name}\n\nПроверьте данные клиента и подтвердите заявку сами. Как только появится 등록번호, перенесу его на страницу выпуска.`);
-    const m = await until(() => /^(\w{10,})-(\d{6,})$/.exec((document.getElementById("regCertNo") || cell).textContent.trim()), 1800);
-    if (!m) return;
+    const has = () => /^(\w{10,})-(\d{6,})$/.exec((document.getElementById("regCertNo") || cell).textContent.trim());
+    if (!has()) R.need("Проверьте данные клиента и подтвердите заявку в RA. Дальше продолжу сам.");
+    let m;
+    while (!(m = has())) await sleep(500);
+    await R.work();
+    await R.gate();
     if (seen(document.getElementById("validationMessage"))) await until(() => !seen(document.getElementById("validationMessage")), 20);
     say(`${job.name}\n등록번호 получен, открываю выпуск…`);
+    if (R.on("ra")) await R.next(true);
     await send({ t: "issue", code: m[1], ref: m[2] });
   }
 
@@ -133,6 +197,7 @@
     for (const e of [a, b]) for (const t of ["input", "change"]) e.dispatchEvent(new Event(t, { bubbles: true }));
     await send({ t: "set", set: { step: "disk", code: "", ref: "" } });
     say(`${job.name}\n등록번호 введен.`);
+    await R.pace();
     click(go);
   }
   async function disk(job) {
@@ -140,31 +205,56 @@
     const hdd = () => [...document.querySelectorAll("#MediaSet_2 button")].find((x) => x.textContent.trim() === "하드디스크" && seen(x));
     const b = await until(hdd, 40);
     if (b) {
-      await sleep(700);
+      await R.pace();
       click(b);
-      await sleep(900);
+      await R.pace();
       const ok = document.querySelector("#nx-targetMedia-select .btn-ok");
       if (seen(ok)) click(ok);
     }
     say(`${job.name}\n\n${b ? "" : "Выберите 하드디스크. "}Введите пароль сертификата два раза и нажмите «확인».`);
+    R.need(`${b ? "" : "Выберите 하드디스크. "}Введите пароль сертификата два раза и нажмите «확인».`);
     const pw = await until(() => { const p = document.getElementById("nx_issue_cert_pw"); return seen(p) && p; }, 20);
     if (pw) pw.focus();
   }
 
   async function start() {
+    await R.ready;
     const job = (await send({ t: "job" })) || {};
-    if (at === "apply") return job.step === "fill" ? fillForm(job) : choose();
-    if (at === "main") return job.step === "fill" ? say(`${job.name}\n\nНажмите «신청하기» — форма заполнится сама.`, other()) : choose();
-    if (!job.name) {
-      return at === "list" || at === "applied" ? choose() : host.remove();
+    if (at === "apply") {
+      if (job.step === "fill") return fillForm(job);
+      if (R.on("apply") && job.step === "filled") {
+        say(`${job.name}\nСтраница открыта заново.`, other());
+        if (await R.need("Заявка не дошла до конца. Заполнить ее заново?", ["Да, заполнить"]) === 0) return refill();
+      }
+      return choose();
     }
-    if (at === "applied") return say(`${job.name}\nЗаявка отправлена.`, button("Найти в RA", () => send({ t: "ra" })), other());
+    if (at === "main") {
+      if (job.step !== "fill") return choose();
+      return R.on("apply") ? location.assign(new URL("/web-signra/apply/applyIndvdlIssue.sg", location.origin).href) : say(job.name, other());
+    }
+    if (!job.name) return at === "list" || at === "applied" ? choose() : host.remove();
+    if (at === "applied") {
+      say(`${job.name}\nЗаявка отправлена.`, button("Найти в RA", () => send({ t: "ra" })), other());
+      if (!R.on("apply")) return;
+      for (let i = 6; i > 0; i--) { say(`${job.name}\nЗаявка отправлена. Перехожу в RA через ${i} с.\nНужно распечатать заявление — нажмите «Пауза».`); await sleep(1000); await R.gate(); }
+      return R.on("apply") ? R.next() : undefined;
+    }
     if (at === "list") return job.step === "found" ? found(job) : job.step === "find" ? find(job)
       : say(job.name, button("Найти этого клиента", () => find(job)), other());
     if (at === "detail") return detail(job);
-    if (at === "code") return job.step === "issue" && job.code ? code(job) : say(`${job.name}\n등록번호 появится здесь после подтверждения в RA.`, other());
+    if (at === "code") {
+      if (job.step === "issue" && job.code) return code(job);
+      if (R.on("issue")) R.need("Сайт вернул на ввод 등록번호. Введите его вручную или нажмите этап «RA» вверху, чтобы взять заново.");
+      return say(`${job.name}\n등록번호 появится здесь после подтверждения в RA.`, other());
+    }
     if (at === "issue") return job.step === "disk" ? disk(job) : undefined;
-    if (at === "issued") { await send({ t: "clear" }); say(`✓ Сертификат выпущен: ${job.name}\n\nТеперь войдите с ним в Хомтакс.`); }
+    if (at === "issued") {
+      say(`✓ Сертификат выпущен: ${job.name}\n\n${R.on("issue") ? "Открываю Хомтакс…" : "Теперь войдите с ним в Хомтакс."}`);
+      await R.work();
+      await sleep(3000);
+      if (R.on("issue")) await R.next();
+      await send({ t: "clear" });
+    }
   }
   start();
 })();

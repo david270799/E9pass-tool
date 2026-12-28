@@ -1,13 +1,13 @@
 // KICA: хранит выбранного клиента между страницами заявки, RA и выпуска. Только в памяти Chrome, не на диске,
-// не дольше 30 минут; после выпуска сертификата стирается. Паролей здесь нет.
+// не дольше 3 часов; после выпуска сертификата стирается. Паролей здесь нет.
 const kicaLoad = async () => {
   const { kica } = await chrome.storage.session.get("kica");
-  return kica && Date.now() - kica.at < 30 * 60000 ? kica : null;
+  return kica && Date.now() - kica.at < 180 * 60000 ? kica : null;
 };
 const KICA_RA = "https://webra.signgate.com/certmng/certmng/usrsch/usrSchList.sg";
 
 async function kicaOpen(match, url) {          // уже открытая вкладка этого сайта или новая
-  const [tab] = await chrome.tabs.query({ url: match });
+  const tab = (await chrome.tabs.query({ url: match })).find((t) => !/popup|print/i.test(t.url));   // не окно документа
   if (!tab) return chrome.tabs.create({ url });
   await chrome.tabs.update(tab.id, { url, active: true });
   return chrome.windows.update(tab.windowId, { focused: true });
@@ -29,7 +29,7 @@ async function kicaHandle(msg) {
   const job = await kicaLoad();
   if (msg.t === "job") return job || {};
   if (!job) return {};
-  if (msg.t === "set") await chrome.storage.session.set({ kica: { ...job, ...msg.set } });
+  if (msg.t === "set") await chrome.storage.session.set({ kica: { ...job, ...msg.set, at: Date.now() } });
   if (msg.t === "ra") {
     await chrome.storage.session.set({ kica: { ...job, step: "find" } });
     await kicaOpen("https://webra.signgate.com/*", KICA_RA);

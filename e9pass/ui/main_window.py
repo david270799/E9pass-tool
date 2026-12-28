@@ -93,10 +93,10 @@ class MainWindow(QMainWindow):
                                  "нажал на поле, и оно скопировано")
         nav_lay.addWidget(self.data_btn)
         self.more_items.append(self.data_btn)
-        self.hometax_btn = button("⎙   Хомтакс → PDF", on_click=self.open_hometax)
+        self.hometax_btn = button("⊕   Открыть Chrome", on_click=self.open_hometax)
         self.hometax_btn.setObjectName("NavButton")
-        self.hometax_btn.setToolTip("Chrome для Хомтакса: документы клиента и скриншоты списков "
-                                    "сохраняются в общую папку одной кнопкой")
+        self.hometax_btn.setToolTip("Chrome с вкладками KICA, RA, Хомтакс и nhis.or.kr. Если открыт клиент — "
+                                    "сразу начнет с него")
         nav_lay.addWidget(self.hometax_btn)
         self.more_items.append(self.hometax_btn)
         self.client_data = None
@@ -198,8 +198,8 @@ class MainWindow(QMainWindow):
         super().closeEvent(e)
 
     def open_hometax(self):
-        from .hometax_dialog import open_hometax
-        open_hometax(self)
+        from .hometax_dialog import open_chrome
+        open_chrome(self, self.last_client if self._current_key() == "client" else None)
 
     def show_client_data(self):
         from .client_data import ClientDataWindow
@@ -233,7 +233,7 @@ class MainWindow(QMainWindow):
         self.collapse_btn.setText("»" if collapsed else "«  Свернуть меню")
         self.ext_btn.setText("🧩" if collapsed else "🧩  Расширение Chrome")
         self.data_btn.setText("▤" if collapsed else "▤   Данные клиентов")
-        self.hometax_btn.setText("⎙" if collapsed else "⎙   Хомтакс → PDF")
+        self.hometax_btn.setText("⊕" if collapsed else "⊕   Открыть Chrome")
         self.hometax_btn.setStyleSheet("text-align:center;padding:10px 0;" if collapsed else "")
         if hasattr(self, "more_open"):
             self.set_more_open(self.more_open)

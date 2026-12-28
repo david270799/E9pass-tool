@@ -69,7 +69,7 @@ def form_data(c, temp_number: str = DEFAULT_TEMP_NUMBER) -> dict:
     email = (c.email or "").strip().lower()
     local, _, domain = email.partition("@")
     return {
-        "id": c.id,
+        "id": c.id, "full_name": c.full_name,
         "name": normalize_name(c.full_name).lower(),        # сайт принимает имя строчными буквами
         "rrn1": digits[:6], "rrn2": digits[6:13],            # 주민등록번호: дата рождения + 7 цифр ARC
         "temp_number": temp_number,
@@ -99,6 +99,7 @@ class _Handler(BaseHTTPRequestHandler):
     get_temp = staticmethod(lambda: DEFAULT_TEMP_NUMBER)
     get_inbox = staticmethod(lambda: "")
     get_current = staticmethod(lambda: None)
+    route_client = None                         # общий для всех запросов: ставит программа, забирает расширение
 
     def log_message(self, *_args):  # не пишем запросы в консоль
         pass
@@ -150,6 +151,9 @@ class _Handler(BaseHTTPRequestHandler):
             elif url.path == "/clients":
                 period = q.get("period", [self.get_period()])[0] or None
                 self._send(200, {"period": period, "clients": client_list(self.db, period)})
+            elif url.path == "/route/take":  # «Открыть Chrome»: с каким клиентом начать (отдается один раз)
+                _Handler.route_client, cid = None, _Handler.route_client
+                self._send(200, {"id": cid})
             elif url.path == "/current":     # клиент, открытый сейчас в программе
                 self._send(200, {"id": self.get_current()})
             elif url.path.startswith("/client/"):
@@ -172,7 +176,7 @@ class _Handler(BaseHTTPRequestHandler):
                 self._send(200, {"ok": hometax.collect_insurance(self.get_inbox(), q.get("path", [""])[0])})
             elif url.path == "/hometax/begin":
                 from . import hometax
-                hometax.begin()
+                hometax.begin(first=q.get("first", [""])[0] == "1")
                 self._send(200, {"ok": True})
             elif url.path == "/hometax/saved":
                 from . import hometax
@@ -222,6 +226,11 @@ def start(db: Database, get_period=lambda: None, get_temp=lambda: DEFAULT_TEMP_N
         return port
     log.warning("мост для расширения Chrome не запущен: порты заняты")
     return None
+
+
+def start_route(client_id: Optional[int]):
+    """Следующая открытая расширением страница начнет маршрут с этого клиента."""
+    _Handler.route_client = client_id
 
 
 def stop():
