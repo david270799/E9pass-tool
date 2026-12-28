@@ -152,3 +152,5 @@ chrome.tabs.onCreated.addListener((t) => inOrder(async () => {
   job.tabs.push(t.id);
   await save(job);
 }));
+
+importScripts("nhis_background.js");

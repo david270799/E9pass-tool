@@ -160,6 +160,13 @@ class _Handler(BaseHTTPRequestHandler):
                 folder = self.get_inbox()
                 self._send(200, {"folder": folder, "leftovers": hometax.leftovers(folder) if folder else [],
                                  "chrome": sys.platform != "win32" or hometax.is_running()})
+            elif url.path == "/nhis/folder":      # страховка: общая папка и не лежит ли там прошлая справка
+                from . import hometax
+                folder = self.get_inbox()
+                self._send(200, {"folder": folder, "leftovers": hometax.insurance_leftovers(folder) if folder else []})
+            elif url.path == "/nhis/collect":
+                from . import hometax
+                self._send(200, {"ok": hometax.collect_insurance(self.get_inbox(), q.get("path", [""])[0])})
             elif url.path == "/hometax/begin":
                 from . import hometax
                 hometax.begin()

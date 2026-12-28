@@ -41,3 +41,18 @@ def test_collect_renames_and_never_overwrites(tmp_path, monkeypatch):
     for n in ("01.pdf", "nhis.pdf", "2025.pdf", "Screenshot 2026-01-01.png"):
         (inbox / n).write_bytes(b"x")
     assert hometax.leftovers(str(inbox)) == ["01.pdf", "25.pdf", "Screenshot 1.png"]
+
+
+def test_insurance_moves_only_nhis_pdf(tmp_path):
+    inbox, down = tmp_path / "inbox", tmp_path / "down"
+    inbox.mkdir(), down.mkdir()
+    src = down / "nhis-2026122818+cmX8.pdf"
+    src.write_bytes(b"%PDF-1.4 ... %%EOF")
+    other = down / "passport.pdf"
+    other.write_bytes(b"%PDF-1.4 ... %%EOF")
+    assert not hometax.collect_insurance(str(inbox), str(other)) and other.exists()
+    assert not hometax.collect_insurance("", str(src))
+    assert hometax.collect_insurance(str(inbox), str(src)) and not src.exists()
+    assert hometax.insurance_leftovers(str(inbox)) == ["nhis.pdf"]
+    src.write_bytes(b"%PDF-1.4 other %%EOF")
+    assert not hometax.collect_insurance(str(inbox), str(src)) and src.exists()    # прошлая справка не затирается

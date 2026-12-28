@@ -162,3 +162,30 @@ def collect(folder: str, name: str) -> bool:
     except OSError:
         return False
     return True
+
+
+# ------------------------------------------------------------ страховка (nhis.or.kr)
+
+def insurance_leftovers(folder: str) -> List[str]:
+    try:
+        return sorted(f.name for f in Path(folder).iterdir() if f.is_file() and f.name.lower().startswith("nhis"))
+    except OSError:
+        return []
+
+
+def collect_insurance(folder: str, path: str) -> bool:
+    """Скачанную Chrome справку «nhis-….pdf» перенести из «Загрузок» в общую папку как nhis.pdf."""
+    src, target = Path(path), Path(folder) / "nhis.pdf"
+    if not folder or not re.fullmatch(r"nhis-.+\.pdf", src.name, re.I) or target.exists() or not _complete(src):
+        return False
+    part = target.with_name("~$nhis.part")
+    try:
+        shutil.copyfile(src, part)
+        os.rename(part, target)
+    except OSError:
+        return False
+    try:
+        src.unlink()                            # занят (открыт в просмотрщике) — просто останется в «Загрузках»
+    except OSError:
+        pass
+    return True

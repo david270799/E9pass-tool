@@ -1,0 +1,97 @@
+// www.nhis.or.kr: одна кнопка «Скачать страховку» (건강보험 자격득실확인서).
+// После входа: страница справки → «주민등록번호 표시하여 출력» → 검색 → 프린트 발급 → 확인 → PDF.
+// Страница перезагружается посреди работы, поэтому шаг хранит nhis_background.js.
+(() => {
+  if (window.top !== window || document.getElementById("e9pay-nhis")) return;
+  const PAGE = "/nhis/minwon/jpAea00401.do";
+  if (location.pathname !== PAGE && !/^\/nhis\/(index\.do|etc\/personalLoginPage\.do)?$/.test(location.pathname)) return;
+  const send = (m) => chrome.runtime.sendMessage({ app: "nhis", ...m }).catch(() => null);
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const seen = (el) => !!el && el.getClientRects().length > 0;
+  async function visible(get, sec, error) {
+    for (let i = 0; i < sec * 4; i++) { const e = get(); if (seen(e)) return e; await sleep(250); }
+    throw new Error(error);
+  }
+  const button = (fn) => document.querySelector(`button[onclick*="${fn}("]`);
+
+  const host = document.createElement("div");
+  host.id = "e9pay-nhis";
+  const root = host.attachShadow({ mode: "open" });
+  root.innerHTML = `<style>
+    .box{position:fixed;left:20px;bottom:20px;z-index:2147483000;width:280px;background:#181818;color:#fff;border:1px solid #3a3a3a;
+      border-radius:12px;padding:14px;font:13px/1.45 "Segoe UI","Malgun Gothic",sans-serif;box-shadow:0 8px 28px rgba(0,0,0,.45)}
+    .box.ok{border:2px solid #3DDC84} .head{display:flex;align-items:center;margin-bottom:10px} b{flex:1;font-size:14px}
+    .min{width:30px;height:26px;background:transparent;color:#fff;border:1px solid #555;border-radius:7px;font-size:16px;line-height:1;cursor:pointer}
+    .go{width:100%;border:0;border-radius:9px;padding:10px;background:#F5C518;color:#121212;font:inherit;font-weight:700;cursor:pointer}
+    .go:disabled{opacity:.5;cursor:default} .msg{margin-top:9px;color:#b8b8b8} .msg:empty{display:none}
+    .msg.ok{color:#3DDC84;font-size:15px;font-weight:700} .msg.bad{color:#FF6B6E}
+    .pill{position:fixed;left:20px;bottom:20px;z-index:2147483000;padding:9px 14px;background:#181818;color:#F5C518;border:1px solid #F5C518;
+      border-radius:20px;font:700 13px "Segoe UI",sans-serif;cursor:pointer} [hidden]{display:none!important}</style>
+    <div class="box"><div class="head"><b>E9pay: страховка</b><button class="min" title="Скрыть панель">–</button></div>
+      <button class="go">Скачать страховку</button><div class="msg"></div></div><button class="pill" title="Показать панель" hidden>E9pay</button>`;
+  document.documentElement.appendChild(host);
+  const $ = (c) => root.querySelector(c);
+  $(".min").onclick = () => { $(".box").hidden = true; $(".pill").hidden = false; };
+  $(".pill").onclick = () => { $(".box").hidden = false; $(".pill").hidden = true; };
+  function say(text, cls = "", busy = false) {
+    $(".msg").textContent = text;
+    $(".msg").className = "msg " + cls;
+    $(".box").classList.toggle("ok", cls === "ok");
+    $(".go").disabled = busy;
+  }
+  async function fail(e) { await send({ t: "stop" }); say(e.message, "bad"); }
+
+  $(".go").onclick = async () => {
+    say("Начинаю…", "", true);
+    const r = await send({ t: "start" });
+    if (!r || r.error) return say((r && r.error) || "Перезагрузите страницу (F5).", "bad");
+    location.assign(PAGE);
+  };
+
+  async function checkbox() {                   // с полным номером: иначе в справке будут звездочки
+    const box = document.getElementById("juminYn");
+    if (box && !box.checked) { (box.closest("label") || box).click(); await sleep(300); }
+    if (!box || !box.checked) throw new Error("Не отметилась галочка «주민등록번호 표시하여 출력».");
+  }
+
+  async function step(job) {
+    if (location.pathname !== PAGE) throw new Error("Сначала войдите на сайт под клиентом и нажмите еще раз.");
+    if (job.step === "search") {
+      say("Открываю список…", "", true);
+      const b = await visible(() => button("fn_search"), 20, "Кнопка «검색» не найдена.");
+      await sleep(800);
+      await checkbox();
+      await send({ t: "step", step: "print" });
+      b.click();
+      await sleep(15000);                       // обычно страница за это время перезагружается
+      if ((await send({ t: "state" }) || {}).step === "print") await print();
+      return;
+    }
+    if (job.step === "print") await print();
+  }
+
+  async function print() {
+    say("Заказываю справку…", "", true);
+    const b = await visible(() => button("fn_print_local"), 25, "Кнопка «프린트 발급» не найдена: возможно, у клиента нет записей.");
+    await sleep(1000);
+    await checkbox();
+    b.click();
+    const ok = await visible(() => document.getElementById("modal-confirm"), 15, "Сайт не спросил подтверждение.");
+    await sleep(400);
+    await send({ t: "step", step: "download" });
+    ok.click();
+    say("Жду PDF…", "", true);
+    for (let i = 0; i < 180; i++) {
+      await sleep(500);
+      const st = await send({ t: "state" });
+      if (st && st.done) {
+        await send({ t: "stop" });
+        return st.saved ? say("✓ Сделано: nhis.pdf в общей папке. В E9pay нажмите «Забрать».", "ok")
+          : say(`PDF скачан в «Загрузки», но в общую папку не попал: ${st.why}`, "bad");
+      }
+    }
+    throw new Error("PDF не скачался за 90 секунд.");
+  }
+
+  send({ t: "state" }).then((job) => { if (job && job.mine && !job.done && job.step !== "download") step(job).catch(fail); });
+})();
