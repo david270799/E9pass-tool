@@ -100,7 +100,8 @@ def launch(chrome: Optional[Path] = None):
     if not is_running():
         write_preferences(staging_dir())  # работающий Chrome перезаписал бы файл своими настройками
     subprocess.Popen([str(chrome), f"--user-data-dir={profile_dir()}", "--kiosk-printing",
-                      "--no-first-run", "--no-default-browser-check", START_URL])
+                      "--no-first-run", "--no-default-browser-check",
+                      "--disable-backgrounding-occluded-windows", START_URL])
 
 
 # ------------------------------------------------------------ проверка сохраненных файлов

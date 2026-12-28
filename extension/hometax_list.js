@@ -73,7 +73,7 @@
     done.set(name, "");
   }
 
-  async function one(kind, name, open) {
+  async function one(kind, name, open, show) {
     await send({ t: "start", kind, name });
     open();
     const limit = { open: 60, popup: kind === "tax" ? 200 : 120, printed: 150 };
@@ -83,6 +83,7 @@
       const st = await send({ t: "poll" });
       if (!st) { res = { error: "перезагрузите страницу" }; break; }
       if (st.stage === "saved") { res = { ok: true, check: st.check }; break; }
+      if (st.step) show(st.step);
       if (st.stage && st.stage !== stage) { stage = st.stage; since = Date.now(); }
       if (Date.now() - since > limit[stage] * 1000) {
         res = { error: { open: "окно не открылось", popup: "документ не загрузился", printed: "файл не сохранился" }[stage] };
@@ -106,7 +107,7 @@
       }
       line(stage, name, "сохраняю…");
       const row = rows().find((r) => r.name === name && r.key === key);   // таблица могла перерисоваться
-      const res = row ? await one(stage.kind, name, row.open) : { error: "строка пропала" };
+      const res = row ? await one(stage.kind, name, row.open, (t) => line(stage, name, t)) : { error: "строка пропала" };
       if (res.ok) { ok++; done.set(name + ".pdf", key); }
       line(stage, name, res.ok ? (res.check ? "проверьте" : "готово") : res.error, res.ok ? (res.check ? "warn" : "ok") : "bad");
     }
@@ -132,8 +133,15 @@
     if (!seen(byId(MY + "_trigger1"))) {
       const block = byId(HOME);
       if (!block) throw new Error("откройте главную страницу Хомтакса и нажмите еще раз");
-      block.click();
-      await visible(() => byId(MY + "_trigger1"), 20, "«나의 홈택스» не открылась");
+      // первое нажатие «открывает» квадратик (замок → число), второе — переходит в раздел
+      const card = block.closest(".link_card"), front = card && card.querySelector(".link_front");
+      const opened = () => byId(MY + "_trigger1");
+      for (let k = 0; k < 4 && !seen(opened()); k++) {
+        if (front) { front.click(); await sleep(2000); }
+        if (!seen(opened())) block.click();
+        await visible(opened, 6);
+      }
+      if (!seen(opened())) throw new Error("«나의 홈택스» не открылась");
     }
     const a = await until(item, 20, "пункт меню не найден");
     if (!seen(a)) {

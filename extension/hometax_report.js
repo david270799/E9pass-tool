@@ -11,6 +11,7 @@
   };
 
   let ready = 0, old = 0, asked = false;
+  send({ t: "report", loadedAt, early: true });   // новый документ начал грузиться
   for (let i = 0; i < 360; i++) {               // до 3 минут
     await sleep(500);
     if (!printButton() || !pages()) { ready = 0; continue; }
@@ -24,9 +25,10 @@
     } else if (!st.go) continue;
     const ok = await send({ t: "print", check: !!st.old });
     if (!ok || !ok.go) return;
-    printButton().click();
-    // просмотрщик открывает свое окно «PDF / страницы» с еще одной кнопкой «인쇄»
-    for (let k = 0; k < 60; k++) {
+    // просмотрщик открывает свое окно «PDF / страницы» с еще одной кнопкой «인쇄»;
+    // пока большой документ догружается, первое нажатие может не сработать — повторяем
+    for (let k = 0; k < 160; k++) {
+      if (k % 16 === 0 && printButton()) printButton().click();
       await sleep(250);
       const b = [...document.querySelectorAll('.report_popup_view button.report_view_button[title="인쇄"]')].find(shown);
       if (b) { b.click(); return; }

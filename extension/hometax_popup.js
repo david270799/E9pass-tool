@@ -45,10 +45,21 @@
     let st = {};
     for (let i = 0; i < 50 && !st.public; i++) { await sleep(500); st = await send({ t: "state" }); }
     const check = !st.public;                   // окно «개인정보 공개» не появилось — отметить «проверьте»
-    for (let i = 0; i < 50 && !st.shown && !check; i++) { await sleep(500); st = await send({ t: "state" }); }
+    for (let i = 0; i < 40 && !st.shown && !check; i++) {
+      if (i === 6) await send({ t: "front" });
+      await sleep(500); st = await send({ t: "state" }); }
     const forms = () => [...document.querySelectorAll('input[type=checkbox][id^="mf_gen_FrmlList_"]')];
     if (forms().some((f) => !f.checked) && $("mf_trigger_FrmlChec")) { $("mf_trigger_FrmlChec").click(); await sleep(500); }
-    await send({ t: "batch", at: Date.now(), check: check || forms().some((f) => !f.checked) });
-    $("mf_triMatePrint").click();               // «일괄출력»: все формы одним документом
+    await send({ t: "front" });
+    await sleep(500);
+    const unchecked = check || forms().some((f) => !f.checked);
+    for (let k = 0; k < 4 && !st.batchLoaded; k++) {   // «일괄출력»: все формы одним документом
+      const b = $("mf_triMatePrint");
+      if (!b) return;
+      await send({ t: "batch", at: Date.now(), check: unchecked });
+      for (const e of ["mousedown", "mouseup"]) b.dispatchEvent(new MouseEvent(e, { bubbles: true, cancelable: true, view: window }));
+      b.click();
+      for (let i = 0; i < 30 && !st.batchLoaded; i++) { await sleep(500); st = (await send({ t: "state" })) || {}; }   // не сработало за 15 с — еще раз
+    }
   }
 })();

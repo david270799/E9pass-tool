@@ -40,7 +40,7 @@ async function handle(msg, sender) {
   if (msg.t === "screen") return screenshot(sender.tab, msg);
   if (msg.t === "start") {                      // сейчас будет открыт документ name
     await ask("/hometax/begin");
-    await save({ kind: msg.kind, name: msg.name, list: tab, tabs: [], main: null, stage: "open", publicAt: null, batchAt: null, shown: false, check: false });
+    await save({ kind: msg.kind, name: msg.name, list: tab, tabs: [], main: null, stage: "open", publicAt: null, batchAt: null, batchLoaded: false, shown: false, check: false, step: "жду окно" });
     return { ok: true };
   }
   const job = await load();
@@ -49,7 +49,7 @@ async function handle(msg, sender) {
   if (tab === job.list) {
     if (msg.t === "poll") {
       if (job.stage === "printed" && ((await ask("/hometax/saved?name=" + job.name)) || {}).saved) return { stage: "saved", check: job.check };
-      return { stage: job.stage };
+      return { stage: job.stage, step: job.step };
     }
     if (msg.t === "end") {
       await chrome.storage.session.remove("job");
@@ -62,25 +62,39 @@ async function handle(msg, sender) {
   if (msg.t === "popup" && sender.frameId === 0) {
     if (msg.what === "privacy") return { ok: job.kind === "tax" };
     if (msg.what !== job.kind || job.main) return {};
-    job.main = tab; job.stage = "popup";
+    job.main = tab; job.stage = "popup"; job.step = "загружаю…";
     await save(job);
     return { ok: true };
   }
-  if (msg.t === "public") { job.publicAt = msg.at; await save(job); return { ok: true }; }
-  if (msg.t === "state") return { public: job.publicAt !== null, shown: job.shown };
-  if (msg.t === "batch") { job.batchAt = msg.at; job.check = job.check || msg.check; await save(job); return { ok: true }; }
+  if (msg.t === "public") { job.publicAt = msg.at; job.step = "공개…"; await save(job); return { ok: true }; }
+  if (msg.t === "state") return { public: job.publicAt !== null, shown: job.shown, batchLoaded: job.batchLoaded };
+  if (msg.t === "front") {                      // окно позади других Chrome не отрисовывает — вывести вперед
+    await chrome.windows.update(sender.tab.windowId, { focused: true }).catch(() => {});
+    return { ok: true };
+  }
+  if (msg.t === "batch") { job.batchAt = job.batchAt || msg.at; job.step = "일괄출력…"; job.check = job.check || msg.check; await save(job); return { ok: true }; }
 
   // просмотрщик готов к печати — можно ли уже печатать этот вид?
   if (msg.t === "report") {
     if (job.stage === "printed") return { stop: true };
+    if (msg.early && job.kind !== "tax") return {};
     if (job.kind === "sme") {
       if (sender.frameId !== 0 || (job.main && job.main !== tab)) return { stop: true };
       if (!job.main) { job.main = tab; job.stage = "popup"; await save(job); }
       return { go: true };
     }
+    if (job.kind === "tax" && job.main && tab !== job.main && sender.frameId === 0) {
+      await chrome.tabs.remove(tab).catch(() => {});   // лишнее окно просмотра поверх нужного: человек его тоже закрывает
+      return { stop: true };
+    }
     if (tab !== job.main || sender.frameId === 0) return {};
     if (job.kind === "pay") return job.publicAt === null ? {} : msg.loadedAt < job.publicAt ? { old: true } : { go: true };
-    if (job.batchAt !== null) return msg.loadedAt < job.batchAt ? {} : { go: true };
+    if (job.batchAt !== null) {
+      if (msg.loadedAt < job.batchAt) return {};
+      if (!job.batchLoaded) { job.batchLoaded = true; await save(job); }
+      return msg.early ? {} : { go: true };
+    }
+    if (msg.early) return {};
     if (!job.shown && job.publicAt !== null && msg.loadedAt >= job.publicAt) { job.shown = true; await save(job); }
     return {};
   }
@@ -89,7 +103,7 @@ async function handle(msg, sender) {
     return { ok: true };
   }
   if (msg.t === "print" && job.stage === "popup") {   // только один раз на документ
-    job.stage = "printed"; job.check = job.check || !!msg.check;
+    job.stage = "printed"; job.step = "печать…"; job.check = job.check || !!msg.check;
     await save(job);
     return { go: true };
   }
