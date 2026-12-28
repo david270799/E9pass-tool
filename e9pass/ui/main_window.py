@@ -95,8 +95,8 @@ class MainWindow(QMainWindow):
         self.more_items.append(self.data_btn)
         self.hometax_btn = button("⎙   Хомтакс → PDF", on_click=self.open_hometax)
         self.hometax_btn.setObjectName("NavButton")
-        self.hometax_btn.setToolTip("Chrome для Хомтакса: все 근로소득지급명세서 клиента сохраняются "
-                                    "в общую папку как 25, 25-1, 24…")
+        self.hometax_btn.setToolTip("Chrome для Хомтакса: документы клиента и скриншоты списков "
+                                    "сохраняются в общую папку одной кнопкой")
         nav_lay.addWidget(self.hometax_btn)
         self.more_items.append(self.hometax_btn)
         self.client_data = None

@@ -7,6 +7,7 @@
 
 import json
 import logging
+import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Optional
@@ -21,6 +22,7 @@ PORTS = (47821, 47822, 47823)
 # id расширения задается ключом в extension/manifest.json и поэтому одинаков на всех компьютерах
 EXTENSION_ID = "poihmknhhlkbkghkhcgepgmhjaoelgjk"
 ALLOWED_ORIGINS = {f"chrome-extension://{EXTENSION_ID}"}
+MAX_SCREENSHOT = 40 * 1024 * 1024
 DEFAULT_TEMP_NUMBER = "112233"   # «발급용 임시번호» — 6 цифр, которые клиент «придумывает» сам
 
 _EN_TO_KO = {}
@@ -130,7 +132,7 @@ class _Handler(BaseHTTPRequestHandler):
             return
         self.send_response(204)
         self.send_header("Access-Control-Allow-Origin", self.headers.get("Origin"))
-        self.send_header("Access-Control-Allow-Methods", "GET")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST")
         self.send_header("Access-Control-Allow-Headers", "X-E9pay")
         self.send_header("Access-Control-Allow-Private-Network", "true")
         self.end_headers()
@@ -156,7 +158,8 @@ class _Handler(BaseHTTPRequestHandler):
             elif url.path == "/hometax/folder":   # выгрузка Хомтакса: куда сохраняется и нет ли там старых файлов
                 from . import hometax
                 folder = self.get_inbox()
-                self._send(200, {"folder": folder, "leftovers": hometax.leftovers(folder) if folder else []})
+                self._send(200, {"folder": folder, "leftovers": hometax.leftovers(folder) if folder else [],
+                                 "chrome": sys.platform != "win32" or hometax.is_running()})
             elif url.path == "/hometax/begin":
                 from . import hometax
                 hometax.begin()
@@ -169,6 +172,23 @@ class _Handler(BaseHTTPRequestHandler):
         except Exception as e:  # noqa: BLE001
             log.exception("bridge error")
             self._send(500, {"error": str(e)})
+
+
+    def do_POST(self):
+        """Единственный прием данных: скриншот списка с Хомтакса от нашего расширения."""
+        if not self._origin_ok():
+            self._send(403, {"error": "forbidden"})
+            return
+        url = urlparse(self.path)
+        size = int(self.headers.get("Content-Length") or 0)
+        if url.path != "/hometax/screenshot" or not 0 < size <= MAX_SCREENSHOT:
+            self._send(404, {"error": "unknown"})
+            return
+        from . import hometax
+        q = parse_qs(url.query)
+        ok = hometax.save_screenshot(self.get_inbox(), q.get("n", [""])[0], self.rfile.read(size),
+                                     q.get("replace", ["0"])[0] == "1")
+        self._send(200, {"ok": ok})
 
 
 _server: Optional[ThreadingHTTPServer] = None

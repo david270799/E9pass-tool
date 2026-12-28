@@ -1,4 +1,4 @@
-"""Выгрузка 근로소득지급명세서 с Хомтакса: отдельный Chrome, который печатает сразу в PDF.
+"""Выгрузка документов клиента с Хомтакса: отдельный Chrome, который печатает сразу в PDF.
 
 Кнопки на сайте нажимает расширение E9pay (extension/hometax*.js). Окно печати расширение
 подтвердить не может, поэтому Chrome запускается с --kiosk-printing и своим профилем: печать
@@ -19,8 +19,8 @@ from . import config
 from .browser_bridge import EXTENSION_ID
 
 START_URL = "https://hometax.go.kr/"
-NAME = re.compile(r"\d{2}(-\d{1,2})?")                       # 25, 25-1
-_OURS = re.compile(r"\d{2}(-\d{1,2})?( \(\d+\))?\.pdf", re.I)  # «25 (1).pdf» — Chrome при совпадении имен
+NAME = re.compile(r"\d{1,2}(-\d{1,2})?")                     # 25, 25-1; 1, 2; 01, 02
+_OURS = re.compile(r"\d{1,2}(-\d{1,2})?\.pdf|Screenshot \d\.png", re.I)
 
 
 def find_chrome() -> Optional[Path]:
@@ -129,6 +129,22 @@ def _complete(path: Path) -> bool:
         return False
 
 
+def save_screenshot(folder: str, n: str, data: bytes, replace: bool = False) -> bool:
+    """Скриншот списка с сайта — «Screenshot 1.png» в общей папке."""
+    if not folder or not re.fullmatch(r"[1-9]", n) or not data.startswith(b"\x89PNG"):
+        return False
+    target = Path(folder) / f"Screenshot {n}.png"
+    if target.exists() and not replace:
+        return False
+    part = target.with_name(f"~${target.stem}.part")
+    try:
+        part.write_bytes(data)
+        os.replace(part, target)
+    except OSError:
+        return False
+    return True
+
+
 def collect(folder: str, name: str) -> bool:
     """Напечатанный PDF записан до конца — переложить его в общую папку как «25.pdf». Чужой файл не затирается."""
     if not folder or not NAME.fullmatch(name):
@@ -137,7 +153,7 @@ def collect(folder: str, name: str) -> bool:
     done = [f for f in staging_dir().glob("*.pdf") if _complete(f)]
     if len(done) != 1 or target.exists():
         return False
-    part = target.with_suffix(".part")          # папка может быть сетевой: готовое имя появляется сразу целиком
+    part = target.with_name(f"~${name}.part")   # папка может быть сетевой: готовое имя появляется сразу целиком
     try:
         shutil.copyfile(done[0], part)
         os.rename(part, target)

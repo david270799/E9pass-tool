@@ -34,6 +34,10 @@ def test_collect_renames_and_never_overwrites(tmp_path, monkeypatch):
     assert (inbox / "25.pdf").read_bytes() == b"%PDF-1.4 ... %%EOF"
     hometax.begin()
     assert not f.exists()
-    for n in ("24 (1).pdf", "nhis.pdf", "2025.pdf"):
+    png = b"\x89PNG data"
+    assert hometax.save_screenshot(str(inbox), "1", png) and not hometax.save_screenshot(str(inbox), "1", png)
+    assert hometax.save_screenshot(str(inbox), "1", png + b"2", replace=True)
+    assert not hometax.save_screenshot(str(inbox), "../1", png) and not hometax.save_screenshot(str(inbox), "2", b"<html>")
+    for n in ("01.pdf", "nhis.pdf", "2025.pdf", "Screenshot 2026-01-01.png"):
         (inbox / n).write_bytes(b"x")
-    assert hometax.leftovers(str(inbox)) == ["24 (1).pdf", "25.pdf"]
+    assert hometax.leftovers(str(inbox)) == ["01.pdf", "25.pdf", "Screenshot 1.png"]

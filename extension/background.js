@@ -1,14 +1,18 @@
-// Выгрузка с Хомтакса: посредник между страницей списка, окном «미리보기» и просмотрщиком ClipReport
-// (это три разных окна/сайта) и программой E9pay на этом компьютере (проверка, что файл сохранен).
-// Шаги нажимают hometax_list.js, hometax_popup.js и hometax_report.js.
+// Выгрузка с Хомтакса: посредник между страницей сайта, окнами документов, просмотрщиком ClipReport
+// и программой E9pay на этом компьютере. Кнопки нажимают hometax_list.js, hometax_popup.js и hometax_report.js.
+//
+// Виды документов (job.kind):
+//   pay — 지급명세서: окно «미리보기» с «공개», просмотрщик внутри него;
+//   sme — 중소기업 취업자 감면명세: сразу окно просмотрщика;
+//   tax — 종합소득세 신고서: окно со списком форм, отдельное окно «개인정보 공개», затем «일괄출력».
 
 const PORTS = [47821, 47822, 47823];
 const HDR = { "X-E9pay": "1" };
 
-async function ask(path) {
+async function ask(path, body) {
   for (const p of PORTS) {
     try {
-      const r = await fetch(`http://127.0.0.1:${p}${path}`, { cache: "no-store", headers: HDR });
+      const r = await fetch(`http://127.0.0.1:${p}${path}`, { cache: "no-store", headers: HDR, method: body ? "POST" : "GET", body });
       if (r.ok) return await r.json();
     } catch (_e) { /* порт не наш — следующий */ }
   }
@@ -18,45 +22,75 @@ async function ask(path) {
 // Состояние в storage.session: service worker Chrome может выгрузить в любой момент
 const load = async () => (await chrome.storage.session.get("job")).job || null;
 const save = (job) => chrome.storage.session.set({ job });
+let queue = Promise.resolve();                  // по одному: иначе одновременные сообщения затрут состояние
+const inOrder = (fn) => { const p = queue.then(fn); queue = p.catch(() => {}); return p; };
+
+async function screenshot(tab, msg) {
+  await chrome.windows.update(tab.windowId, { focused: true });
+  await chrome.tabs.update(tab.id, { active: true });
+  await new Promise((r) => setTimeout(r, 400));
+  const url = await chrome.tabs.captureVisibleTab(tab.windowId, { format: "png" });
+  const r = await ask(`/hometax/screenshot?n=${msg.n}&replace=${msg.replace ? 1 : 0}`, await (await fetch(url)).blob());
+  return { ok: !!(r && r.ok) };
+}
 
 async function handle(msg, sender) {
   const tab = sender.tab && sender.tab.id;
   if (msg.t === "folder") return (await ask("/hometax/folder")) || { offline: true };
-  let job = await load();
-
-  if (msg.t === "start") {             // список: сейчас будет нажата «보기» для документа name
+  if (msg.t === "screen") return screenshot(sender.tab, msg);
+  if (msg.t === "start") {                      // сейчас будет открыт документ name
     await ask("/hometax/begin");
-    await save({ name: msg.name, list: tab, popup: null, stage: "open", publicAt: null });
+    await save({ kind: msg.kind, name: msg.name, list: tab, tabs: [], main: null, stage: "open", publicAt: null, batchAt: null, shown: false, check: false });
     return { ok: true };
   }
+  const job = await load();
   if (!job) return {};
 
-  if (msg.t === "poll" && tab === job.list) {
-    if (job.stage === "printed" && (await ask("/hometax/saved?name=" + job.name) || {}).saved) return { stage: "saved", check: job.check };
-    return { stage: job.stage };
-  }
-  if (msg.t === "end" && tab === job.list) {
-    await chrome.storage.session.remove("job");
-    if (job.popup) await chrome.tabs.remove(job.popup).catch(() => {});
+  if (tab === job.list) {
+    if (msg.t === "poll") {
+      if (job.stage === "printed" && ((await ask("/hometax/saved?name=" + job.name)) || {}).saved) return { stage: "saved", check: job.check };
+      return { stage: job.stage };
+    }
+    if (msg.t === "end") {
+      await chrome.storage.session.remove("job");
+      for (const id of job.tabs) await chrome.tabs.remove(id).catch(() => {});
+    }
     return { ok: true };
   }
-  // окно, открытое этой кнопкой: первое всплывающее окно Хомтакса после «start»
-  if (msg.t === "popup" && tab !== job.list && !job.popup && sender.frameId === 0) {
-    job.popup = tab; job.stage = "popup";
+  if (!job.tabs.includes(tab)) return {};       // окно открыто человеком, а не выгрузкой
+
+  if (msg.t === "popup" && sender.frameId === 0) {
+    if (msg.what === "privacy") return { ok: job.kind === "tax" };
+    if (msg.what !== job.kind || job.main) return {};
+    job.main = tab; job.stage = "popup";
     await save(job);
-    return { name: job.name };
+    return { ok: true };
   }
-  if (tab !== job.popup) return {};
   if (msg.t === "public") { job.publicAt = msg.at; await save(job); return { ok: true }; }
-  if (msg.t === "report") return { name: job.name, publicAt: job.publicAt, stage: job.stage };
-  if (msg.t === "name") {              // просмотрщик не обновился сам — нажать на ФИО слева
-    await chrome.tabs.sendMessage(job.popup, { t: "clickName" }, { frameId: 0 }).catch(() => {});
+  if (msg.t === "state") return { public: job.publicAt !== null, shown: job.shown };
+  if (msg.t === "batch") { job.batchAt = msg.at; job.check = job.check || msg.check; await save(job); return { ok: true }; }
+
+  // просмотрщик готов к печати — можно ли уже печатать этот вид?
+  if (msg.t === "report") {
+    if (job.stage === "printed") return { stop: true };
+    if (job.kind === "sme") {
+      if (sender.frameId !== 0 || (job.main && job.main !== tab)) return { stop: true };
+      if (!job.main) { job.main = tab; job.stage = "popup"; await save(job); }
+      return { go: true };
+    }
+    if (tab !== job.main || sender.frameId === 0) return {};
+    if (job.kind === "pay") return job.publicAt === null ? {} : msg.loadedAt < job.publicAt ? { old: true } : { go: true };
+    if (job.batchAt !== null) return msg.loadedAt < job.batchAt ? {} : { go: true };
+    if (!job.shown && job.publicAt !== null && msg.loadedAt >= job.publicAt) { job.shown = true; await save(job); }
+    return {};
+  }
+  if (msg.t === "name") {                       // просмотрщик не обновился сам — нажать на ФИО слева
+    await chrome.tabs.sendMessage(job.main, { t: "clickName" }, { frameId: 0 }).catch(() => {});
     return { ok: true };
   }
   if (msg.t === "print" && job.stage === "popup") {   // только один раз на документ
-    job.stage = "printed"; job.check = !!msg.check;
+    job.stage = "printed"; job.check = job.check || !!msg.check;
     await save(job);
-    await chrome.tabs.sendMessage(job.popup, { t: "title", name: job.name }, { frameId: 0 }).catch(() => {});
     return { go: true };
   }
   return {};
@@ -64,6 +98,14 @@ async function handle(msg, sender) {
 
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   if (!msg || msg.app !== "hometax") return false;
-  handle(msg, sender).then(reply, (e) => reply({ error: String(e) }));
+  inOrder(() => handle(msg, sender)).then(reply, (e) => reply({ error: String(e) }));
   return true;
 });
+
+// Окна, открытые сайтом во время выгрузки: только с ними и работаем, их же потом закрываем
+chrome.tabs.onCreated.addListener((t) => inOrder(async () => {
+  const job = await load();
+  if (!job || !(t.openerTabId === job.list || job.tabs.includes(t.openerTabId))) return;
+  job.tabs.push(t.id);
+  await save(job);
+}));

@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "E9pay — автозаполнение",
-  "version": "0.3.0",
-  "description": "Заполняет заявку KICA данными клиента и сохраняет 지급명세서 с Хомтакса в PDF. Работает с программой E9pay на этом компьютере, данные в интернет не отправляет.",
+  "version": "0.4.0",
+  "description": "Заполняет заявку KICA и сохраняет документы клиента с Хомтакса. Работает с программой E9pay на этом компьютере, данные в интернет не отправляет.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAwtFkA/eEU66BHO4OoXR9F7s+4RlI65OvO10a5lGvujOTmsz4xQ2b4UXmM7HS4LRoDUJMaLRPYteD8aNXjW6auFwXahA3izMiQXlBGia5La/TLUHcsWPEyiOqXhfwMRymKJCBXVVJN3XqFjXOd0UaAe8v/B13DjMddN9KdPwT+ICkhJnySPudRgiokDEnWpBJ9KaWKO9lYaK/5FDcTDgdbEkfKtO0XFIcWJCf+4P/19ORi7BwsAeQLj1jaY+8ZG+lh9QZCESY5Eciu1EyzSuBKUzpWe78Vlm8CocHUSEyoy5eHPf+OVX5AkqSgxCSUospg2Qm91Xdc3XBf9yzgkeC+wIDAQAB",
   "icons": {
     "128": "icon128.png",
@@ -20,7 +20,7 @@
   ],
   "host_permissions": [
     "http://127.0.0.1/*",
-    "https://*.signra.com/*"
+    "<all_urls>"
   ],
   "content_scripts": [
     {

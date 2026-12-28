@@ -1,92 +1,91 @@
-// Страница «지급명세서(원천징수 내역)등 조회»: панель E9pay и выгрузка всех 근로소득지급명세서 по очереди.
+// Хомтакс: панель E9pay. Одна кнопка проходит четыре раздела клиента, сохраняет документы в PDF и скриншоты списков:
+//   1. 지급명세서            → 25, 25-1, 24…      + Screenshot 1
+//   2. 중소기업 취업자 감면명세 → 1, 2, 3…           + Screenshot 2
+//   3. 환급금 상세조회 за 5 лет                    → Screenshot 3
+//   4. 종합소득세 신고내역     → 01, 02, 03…        + Screenshot 4
 (() => {
-  if (window.top !== window) return;
+  if (window.top !== window || location.pathname.endsWith("/popup.html")) return;
   const send = (m) => chrome.runtime.sendMessage({ app: "hometax", ...m }).catch(() => null);
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-  const KIND = "근로소득지급명세서";
-  let running = false, stop = false, panel = null, signature = "";
+  const all = (css, root = document) => [...root.querySelectorAll(css)];
+  const seen = (el) => !!el && el.getClientRects().length > 0;
+  const byId = (id) => document.getElementById(id);
+  const ko = (s) => (s || "").replace(/[^가-힣]/g, "");
+  const text = (el) => (el ? el.textContent.replace(/\s+/g, " ").trim() : "");
 
-  // Строки таблицы: год, фирма, кнопка «보기» и имя файла — 25, второй за год 25-1
-  function rows() {
-    const seen = {}, out = [];
-    for (const y of document.querySelectorAll('[id*="_grdList_"][id$="_tbx_txnrmYm"]')) {
-      if (y.offsetParent === null) continue;
-      const cell = (s) => document.getElementById(y.id.replace(/_tbx_txnrmYm$/, s));
-      const text = (el) => (el ? el.textContent.trim() : "");
-      const year = (text(y).match(/20\d\d/) || [])[0];
-      const btn = cell("_tbx_pymnSpcfRpt") && cell("_tbx_pymnSpcfRpt").querySelector("button");
-      if (!year || !btn || text(cell("_tbx_mateKndNm")) !== KIND) continue;
-      const n = seen[year] = (seen[year] || 0) + 1;
-      out.push({ id: y.id, name: year.slice(2) + (n > 1 ? `-${n - 1}` : ""), firm: text(cell("_tbx_sbmtNm")), btn });
+  const FRAME = "mf_txppWframe_";
+  const MY = FRAME + "iLinkFrame_UTXPPBAD23_wframe";     // окно «나의 홈택스»
+  const LIST = MY + "_contNon_";
+  const TAX = FRAME + "UTERNAAZ0Z31_wframe";             // окно «신고내역 조회»
+  const HOME = FRAME + "iLinkFrame_info_link_a2";        // второй блок на главной
+
+  let running = false, stop = false, panel = null;
+  const done = new Map();                       // имя → строка сайта: что уже сохранено в этой выгрузке
+  let files = [];                               // что лежит в общей папке
+
+  // ------------------------------------------------------------ ожидания
+  async function until(get, sec, error) {
+    for (let i = 0; i < sec * 4; i++) { const v = get(); if (v) return v; await sleep(250); }
+    if (error) throw new Error(error);
+    return null;
+  }
+  const visible = (get, sec, error) => until(() => { const e = get(); return seen(e) ? e : null; }, sec, error);
+
+  // Нажать «조회» и дождаться списка. Сообщение сайта («조회가 완료되었습니다») закрываем.
+  async function results(rows, box, soft = false) {
+    let empty = false, count = -1, same = 0;
+    await sleep(1500);
+    for (let i = 0; i < 50; i++) {
+      const ok = all('input[id$="_btn_confirm"]').find(seen);
+      if (ok) {
+        const p = byId(ok.id.replace(/btn_confirm$/, "tbx_message")), m = text(p);
+        ok.click();
+        if (/없습니다/.test(m)) empty = true;
+        else if (m && !/완료/.test(m)) throw new Error("сайт: " + m);
+        same = 0;
+        await sleep(600);
+        continue;
+      }
+      const n = rows().length;
+      const none = empty || all("*", byId(box) || document).some((e) => !e.children.length && /(조회|검색|내역|결과|자료)[^.]{0,12}없습니다/.test(e.textContent) && seen(e));
+      same = n === count ? same + 1 : 0;
+      count = n;
+      if (same >= 3 && (n || none)) return rows();
+      await sleep(500);
     }
-    return out;
+    if (soft) return null;                      // нужен только скриншот: сделать его и попросить проверить
+    throw new Error("список не загрузился");
+  }
+  // На сайте записей больше, чем на экране (следующая страница)?
+  function missing(box, n) {
+    const m = /총\s*(\d+)\s*건/.exec((byId(box) || document.body).innerText);
+    return m && +m[1] > n ? ` На сайте ${m[1]}, на первой странице ${n} — остальные скачайте вручную.` : "";
   }
 
-  const css = `
-    .box{position:fixed;left:20px;bottom:20px;z-index:2147483000;width:300px;background:#181818;color:#fff;
-      border:1px solid #3a3a3a;border-radius:12px;padding:14px;font:13px/1.45 "Segoe UI","Malgun Gothic",sans-serif;
-      box-shadow:0 8px 28px rgba(0,0,0,.45)}
-    b{font-size:14px} .list{max-height:260px;overflow:auto;margin:10px 0}
-    label{display:flex;gap:8px;align-items:center;padding:4px 0} input{accent-color:#F5C518;width:16px;height:16px;flex:none}
-    .n{font-weight:700;width:38px;flex:none} .f{flex:1;color:#b8b8b8;overflow-wrap:anywhere}
-    .s{flex:none;color:#8c8c8c} .s.ok{color:#3DDC84} .s.bad{color:#E5484D} .s.warn{color:#F5C518}
-    button{width:100%;border:0;border-radius:9px;padding:10px;background:#F5C518;color:#121212;font-weight:700;cursor:pointer}
-    button.stop{background:transparent;color:#fff;border:1px solid #fff} .msg{margin-top:9px;color:#b8b8b8;white-space:pre-line}`;
-
-  function draw(list) {
-    if (!panel) {
-      const host = document.createElement("div");
-      host.id = "e9pay-hometax";
-      const root = host.attachShadow({ mode: "open" });
-      root.innerHTML = `<style>${css}</style><div class="box"><b>E9pay: скачать в PDF</b><div class="list"></div>
-        <button></button><div class="msg"></div></div>`;
-      document.documentElement.appendChild(host);
-      panel = { host, list: root.querySelector(".list"), btn: root.querySelector("button"), msg: root.querySelector(".msg") };
-      panel.btn.addEventListener("click", () => {
-        if (running) { stop = true; say("Останавливаю после текущего документа…"); } else run();
-      });
-    }
-    panel.list.textContent = "";
-    for (const r of list) {
-      const line = document.createElement("label");
-      const box = Object.assign(document.createElement("input"), { type: "checkbox", checked: true });
-      box.dataset.name = r.name;
-      const span = (cls, t) => Object.assign(document.createElement("span"), { className: cls, textContent: t });
-      line.append(box, span("n", r.name), span("f", r.firm), span("s", ""));
-      line.dataset.name = r.name;
-      panel.list.append(line);
-    }
-    say("");
-    button();
-  }
-  const say = (t) => { panel.msg.textContent = t; };
-  const boxes = () => [...panel.list.querySelectorAll("input")];
-  function button() {
-    panel.btn.className = running ? "stop" : "";
-    panel.btn.textContent = running ? "Остановить" : "Скачать отмеченные";
-    boxes().forEach((b) => { b.disabled = running; });
-  }
-  function mark(name, text, cls = "") {
-    const s = panel.list.querySelector(`label[data-name="${name}"] .s`);
-    if (s) { s.textContent = text; s.className = "s " + cls; }
+  // ------------------------------------------------------------ скриншот и документ
+  async function screenshot(n) {
+    panel.host.style.display = "none";
+    await sleep(150);
+    const name = `Screenshot ${n}.png`;
+    const r = await send({ t: "screen", n, replace: done.has(name) });
+    panel.host.style.display = "";
+    if (!r || !r.ok) throw new Error("скриншот не сохранился");
+    done.set(name, "");
   }
 
-  // Один документ: «보기» → окно само печатает → ждем файл в папке → окно закрывается
-  async function one(row) {
-    await send({ t: "start", name: row.name });
-    row.btn.click();
-    const limit = { open: 45, popup: 100, printed: 120 };
+  async function one(kind, name, open) {
+    await send({ t: "start", kind, name });
+    open();
+    const limit = { open: 60, popup: kind === "tax" ? 200 : 120, printed: 150 };
     let stage = "open", since = Date.now(), res = null;
-    while (true) {
+    while (!res) {
       await sleep(600);
       const st = await send({ t: "poll" });
-      if (!st) { res = { error: "расширение обновилось — перезагрузите страницу" }; break; }
+      if (!st) { res = { error: "перезагрузите страницу" }; break; }
       if (st.stage === "saved") { res = { ok: true, check: st.check }; break; }
       if (st.stage && st.stage !== stage) { stage = st.stage; since = Date.now(); }
-      mark(row.name, stage === "printed" ? "сохраняю…" : "открываю…");
       if (Date.now() - since > limit[stage] * 1000) {
         res = { error: { open: "окно не открылось", popup: "документ не загрузился", printed: "файл не сохранился" }[stage] };
-        break;
       }
     }
     await send({ t: "end" });
@@ -94,43 +93,244 @@
     return res;
   }
 
+  // Все документы раздела. row: {name, key — содержимое строки, open}
+  async function documents(stage, rows) {
+    const list = rows();
+    let ok = 0;
+    for (const { name, key } of list) {
+      if (stop) break;
+      if (done.has(name + ".pdf")) {
+        if (done.get(name + ".pdf") !== key) throw new Error("открыт другой клиент — сначала заберите файлы прошлого и обновите страницу (F5)");
+        ok++; line(stage, name, "готово", "ok");
+        continue;
+      }
+      line(stage, name, "сохраняю…");
+      const row = rows().find((r) => r.name === name && r.key === key);   // таблица могла перерисоваться
+      const res = row ? await one(stage.kind, name, row.open) : { error: "строка пропала" };
+      if (res.ok) { ok++; done.set(name + ".pdf", key); }
+      line(stage, name, res.ok ? (res.check ? "проверьте" : "готово") : res.error, res.ok ? (res.check ? "warn" : "ok") : "bad");
+    }
+    return { ok, total: list.length };
+  }
+
+  // ------------------------------------------------------------ разделы
+  // Сайт слушает и click, и mousedown — нажимаем как мышью
+  function press(el) {
+    for (const t of ["mousedown", "mouseup"]) el.dispatchEvent(new MouseEvent(t, { bubbles: true, cancelable: true, view: window }));
+    el.click();
+  }
+  function select(el, label) {
+    const o = [...el.options].find((x) => ko(x.textContent) === ko(label));
+    if (!o) throw new Error("на сайте нет варианта " + label);
+    el.value = o.value;
+    o.selected = true;
+    el.dispatchEvent(new Event("change", { bubbles: true }));
+  }
+
+  async function myPage(xml) {                  // «나의 홈택스» → пункт меню слева
+    const item = () => all(`[id^="menu_fir_sub_a_"][src$="${xml}"]`)[0];
+    if (!seen(byId(MY + "_trigger1"))) {
+      const block = byId(HOME);
+      if (!block) throw new Error("откройте главную страницу Хомтакса и нажмите еще раз");
+      block.click();
+      await visible(() => byId(MY + "_trigger1"), 20, "«나의 홈택스» не открылась");
+    }
+    const a = await until(item, 20, "пункт меню не найден");
+    if (!seen(a)) {
+      const group = a.closest('[id^="menu_fir_li_"]');
+      const head = group && group.querySelector('[id^="menu_fir_a_"]');
+      if (head) head.click();
+      await visible(item, 6);
+    }
+    item().click();
+  }
+  function closeMyPage() { const b = byId(MY + "_trigger1"); if (seen(b)) b.click(); }
+  const topMenu = (name) => all("#mf_wfHeader_hdGroup911 > li > a").find((a) => ko(text(a)) === name);
+
+  const payRows = () => {
+    const years = {};
+    return all('[id*="_grdList_"][id$="_tbx_txnrmYm"]').filter(seen).flatMap((y) => {
+      const cell = (s) => byId(y.id.replace(/_tbx_txnrmYm$/, s));
+      const year = (/20\d\d/.exec(text(y)) || [])[0], btn = cell("_tbx_pymnSpcfRpt") && cell("_tbx_pymnSpcfRpt").querySelector("button");
+      if (!year || !btn || text(cell("_tbx_mateKndNm")) !== "근로소득지급명세서") return [];
+      const n = years[year] = (years[year] || 0) + 1;
+      return [{ name: year.slice(2) + (n > 1 ? `-${n - 1}` : ""), key: `${y.id}|${year}|${text(cell("_tbx_sbmtNm"))}`, open: () => btn.click() }];
+    });
+  };
+  const gridRow = (el) => text(el.closest("tr"));
+  const smeRows = () => all('td[id*="_grdSnmcEmprInctxReSpcfBrkd_cell_"][id$="_4"] img').filter(seen)
+    .map((img, i) => ({ name: String(i + 1), key: gridRow(img), open: () => press(img) }));
+  const taxRows = () => all(`td[id^="${TAX}_ttirnam101DVOListDes_cell_"][id$="_10"] a`).filter(seen)
+    .map((a, i) => ({ name: String(i + 1).padStart(2, "0"), key: gridRow(a), open: () => press(a) }));
+  const refundRows = () => all(`[id^="${FRAME}lsv_list_"][id$="_btn_request"], [id^="${FRAME}lsv_list_"][id$="_btn_ntfc"]`)
+    .filter((e) => seen(e) && e.id.endsWith("_btn_ntfc"));
+
+  const STAGES = [
+    { n: 1, kind: "pay", title: "지급명세서", files: "25, 25-1, 24…", async run() {
+      await myPage("UTXPPBAA48.xml");
+      const kind = await visible(() => byId(LIST + "selectbox4"), 20, "страница не открылась");
+      await sleep(1000);
+      select(byId(LIST + "selectboxYear"), "전체");
+      select(kind, "근로소득지급명세서");
+      await sleep(300);
+      byId(LIST + "trigger1").click();
+      await results(payRows, MY);
+      const more = missing(MY, payRows().length);
+      await screenshot(1);
+      return { ...(await documents(this, payRows)), more };
+    } },
+    { n: 2, kind: "sme", title: "중소기업 감면명세", files: "1, 2, 3…", async run() {
+      await myPage("UTESFAAF80.xml");
+      await visible(() => byId(LIST + "ntplInfpYn"), 20, "страница не открылась");
+      await sleep(1000);
+      const id = LIST + "ntplInfpYn_input_1";
+      if (!byId(id).checked) (document.querySelector(`label[for="${id}"]`) || byId(id)).click();
+      await results(smeRows, MY);
+      const more = missing(MY, smeRows().length);
+      await screenshot(2);
+      return { ...(await documents(this, smeRows)), more };
+    } },
+    { n: 3, title: "환급금 за 5 лет", files: "скриншот", async run() {
+      closeMyPage();
+      (await until(() => topMenu("납부고지환급"), 5, "меню сайта не найдено")).click();
+      const item = () => all(`[id^="${FRAME}gen_menu2ndCatalog_"][id$="_btn_menu3nd"]`).find((a) => ko(text(a)) === "환급금상세조회" && seen(a));
+      (await until(item, 15, "«환급금 상세조회» не найдена")).click();
+      const from = await visible(() => byId(FRAME + "calStrtDt_input"), 20, "страница не открылась");
+      await sleep(1200);
+      const digits = (s) => s.replace(/\D/g, "");
+      const end = digits(byId(FRAME + "calEndDt_input").value);         // сегодня — по часам сайта
+      const now = new Date(), p = (v) => String(v).padStart(2, "0");
+      const today = end.length === 8 ? end : `${now.getFullYear()}${p(now.getMonth() + 1)}${p(now.getDate())}`;
+      const start = `${today.slice(0, 4) - 5}${today.slice(4) === "0229" ? "0301" : today.slice(4)}`;
+      from.focus();
+      from.value = start;
+      for (const e of ["input", "change", "blur"]) from.dispatchEvent(new Event(e, { bubbles: true }));
+      from.blur();
+      await sleep(500);
+      if (digits(from.value) !== start) throw new Error("дата не ввелась");
+      byId(FRAME + "btnSearch").click();
+      const list = await results(refundRows, "mf_txppWframe", true);
+      window.scrollTo(0, 0);
+      await screenshot(3);
+      return { ok: 0, total: 0, more: list ? "" : " Записей не видно — проверьте Screenshot 3." };
+    } },
+    { n: 4, kind: "tax", title: "종합소득세 신고내역", files: "01, 02, 03…", async run() {
+      closeMyPage();
+      if (!seen(byId(FRAME + "btnRtnInqr"))) {
+        (await until(() => topMenu("세금신고"), 5, "меню сайта не найдено")).click();
+        const group = await until(() => all('[id^="menu_41_grp_"] a').find((a) => ko(text(a)) === "종합소득세신고"), 10, "«종합소득세 신고» не найдена");
+        await sleep(500);
+        group.click();
+        // пункт вида «○○○○○○○(○○○○∙○○∙○○∙○○○○∙…)» в этом разделе
+        const box = group.closest("li") || document;
+        const item = () => all('a[id^="menuAtag_"]', box).find((a) => /^[가-힣]{7}\([가-힣]{4}[^가-힣][가-힣]{2}[^가-힣][가-힣]{2}[^가-힣][가-힣]{4}/.test(text(a)));
+        (await until(item, 10, "пункт «종합소득세» не найден")).click();
+      }
+      (await until(() => byId(FRAME + "btnRtnInqr"), 25, "страница не открылась"));
+      await sleep(1500);
+      byId(FRAME + "btnRtnInqr").click();
+      const five = await visible(() => byId(TAX + "_btnSch5Year_UTERNAAZ31"), 20, "«신고내역 조회» не открылась");
+      await sleep(1000);
+      five.click();
+      const open = TAX + "_ntplInfpYn_UTERNAAZ31_input_0";              // 정보 공개여부: 여
+      if (byId(open) && !byId(open).checked) (document.querySelector(`label[for="${open}"]`) || byId(open)).click();
+      await sleep(500);
+      byId(TAX + "_trigger70_UTERNAAZ31").click();
+      await results(taxRows, TAX);
+      const more = missing(TAX, taxRows().length);
+      await screenshot(4);
+      const res = await documents(this, taxRows);
+      const close = byId(TAX + "_trigger41_Z12");
+      if (seen(close)) close.click();
+      return { ...res, more };
+    } },
+  ];
+
+  // ------------------------------------------------------------ панель
+  const css = `
+    .box{position:fixed;left:20px;bottom:20px;z-index:2147483000;width:320px;background:#181818;color:#fff;
+      border:1px solid #3a3a3a;border-radius:12px;padding:14px;font:13px/1.45 "Segoe UI","Malgun Gothic",sans-serif;
+      box-shadow:0 8px 28px rgba(0,0,0,.45)}
+    b{font-size:14px} .list{max-height:340px;overflow:auto;margin:10px 0}
+    label{display:flex;gap:8px;align-items:center;padding:4px 0} input{accent-color:#F5C518;width:16px;height:16px;margin:0;flex:none}
+    .t{flex:1} .s{flex:none;color:#8c8c8c;max-width:150px;text-align:right}
+    .d{display:flex;justify-content:space-between;gap:10px;padding:1px 0 1px 24px;color:#b8b8b8}
+    .ok{color:#3DDC84} .bad{color:#FF6B6E} .warn{color:#F5C518}
+    button{width:100%;border:0;border-radius:9px;padding:10px;background:#F5C518;color:#121212;font:inherit;font-weight:700;cursor:pointer}
+    button.stop{background:transparent;color:#fff;border:1px solid #fff} .msg{margin-top:9px;color:#b8b8b8;white-space:pre-line}
+    .msg:empty{display:none}`;
+  const make = (tag, cls, t) => Object.assign(document.createElement(tag), { className: cls || "", textContent: t || "" });
+
+  function draw() {
+    const host = make("div");
+    host.id = "e9pay-hometax";
+    const root = host.attachShadow({ mode: "open" });
+    const box = make("div", "box"), list = make("div", "list"), btn = make("button"), msg = make("div", "msg");
+    box.append(make("b", "", "E9pay: документы клиента"), list, btn, msg);
+    root.append(make("style", "", css), box);
+    for (const s of STAGES) {
+      const row = make("label");
+      s.box = Object.assign(make("input"), { type: "checkbox", checked: true });
+      s.state = make("span", "s", s.files);
+      s.docs = make("div");
+      row.append(s.box, make("span", "t", `${s.n}. ${s.title}`), s.state);
+      list.append(row, s.docs);
+    }
+    btn.addEventListener("click", () => {
+      if (running) { stop = true; say("Останавливаю после текущего документа…"); } else run();
+    });
+    document.documentElement.appendChild(host);
+    panel = { host, btn, msg };
+    button();
+  }
+  const say = (t) => { panel.msg.textContent = t; };
+  function button() {
+    panel.btn.className = running ? "stop" : "";
+    panel.btn.textContent = running ? "Остановить" : "Скачать все";
+    STAGES.forEach((s) => { s.box.disabled = running; });
+  }
+  function status(s, t, cls = "") { s.state.textContent = t; s.state.className = "s " + cls; }
+  function line(s, name, t, cls = "") {
+    let d = [...s.docs.children].find((x) => x.dataset.name === name);
+    if (!d) { d = make("div", "d"); d.dataset.name = name; d.append(make("span", "", name), make("span")); s.docs.append(d); }
+    d.lastChild.textContent = t; d.lastChild.className = cls;
+  }
+
   async function run() {
-    const chosen = new Set(boxes().filter((b) => b.checked).map((b) => b.dataset.name));
-    if (!chosen.size) return say("Отметьте хотя бы один документ.");
+    const chosen = STAGES.filter((s) => s.box.checked);
+    if (!chosen.length) return say("Отметьте хотя бы один раздел.");
     const f = await send({ t: "folder" });
     if (!f || f.offline) return say("Программа E9pay не запущена — откройте ее и нажмите еще раз.");
+    if (!f.chrome) return say("Откройте Хомтакс из программы: Ещё → «Хомтакс → PDF». В обычном Chrome каждый документ спрашивал бы окно печати.");
     if (!f.folder) return say("В E9pay не выбрана общая папка документов: Ещё → Типы документов.");
-    const done = new Set([...panel.list.querySelectorAll(".s.ok, .s.warn")].map((s) => s.parentElement.dataset.name + ".pdf"));
-    const old = f.leftovers.filter((n) => !done.has(n));
+    files = f.leftovers;
+    const old = files.filter((n) => !done.has(n));
     if (old.length) {
       return say(`В общей папке уже лежат: ${old.join(", ")}.\nСначала заберите их к клиенту («Забрать») или уберите — иначе документы двух людей смешаются.`);
     }
     running = true; stop = false; button(); say("");
-    let ok = 0; const bad = [], check = [];
-    for (const name of chosen) {
-      if (stop) break;
-      const row = rows().find((r) => r.name === name);   // таблица могла перерисоваться
-      if (f.leftovers.includes(name + ".pdf")) { ok++; continue; }  // уже сохранен в этот раз
-      const res = row ? await one(row) : { error: "строка пропала" };
-      if (res.ok) {
-        ok++;
-        if (res.check) check.push(name);
-        mark(name, res.check ? "проверьте" : "готово", res.check ? "warn" : "ok");
-      } else { bad.push(name); mark(name, res.error, "bad"); }
+    const failed = [], notes = [];
+    for (const s of chosen) { s.docs.textContent = ""; status(s, "ждет"); }
+    for (const s of chosen) {
+      if (stop) { status(s, "не начато"); failed.push(s); continue; }
+      status(s, "идет…", "warn");
+      try {
+        const r = await s.run();
+        const all = r.ok === r.total;
+        if (!all) failed.push(s);
+        if (r.more) notes.push(`${s.n}.${r.more}`);
+        status(s, s.kind ? (r.total ? `${r.ok} из ${r.total}` : "документов нет") : "готово", all ? "ok" : "bad");
+      } catch (e) {
+        failed.push(s);
+        status(s, e.message, "bad");
+      }
     }
     running = false; button();
-    // не вышло — оставить отмеченными только их, чтобы повторить одним нажатием
-    boxes().forEach((b) => { if (bad.length) b.checked = bad.includes(b.dataset.name); });
-    say((stop ? "Остановлено. " : "") + `Сохранено: ${ok} из ${chosen.size}.`
-      + (bad.length ? `\nНе вышло: ${bad.join(", ")} — нажмите еще раз.` : "\nТеперь в E9pay откройте клиента и нажмите «Забрать».")
-      + (check.length ? `\nОткройте и проверьте, видно ли фирму: ${check.join(", ")}.` : ""));
+    STAGES.forEach((s) => { if (failed.length) s.box.checked = failed.includes(s); });   // повторить только неудачное
+    if (!failed.length) done.clear();
+    say((failed.length ? "Готово не все: отмечены разделы, которые нужно повторить. Нажмите «Скачать все» еще раз."
+      : "Готово. Теперь в E9pay откройте клиента и нажмите «Забрать».") + (notes.length ? "\n" + notes.join("\n") : ""));
   }
 
-  setInterval(() => {
-    if (running) return;
-    const list = rows();
-    const sig = list.map((r) => r.id + r.name + r.firm).join("|");
-    if (sig !== signature) { signature = sig; if (list.length) draw(list); }
-    if (panel) panel.host.style.display = list.length ? "" : "none";
-  }, 1000);
+  setInterval(() => { if (!panel && (byId(HOME) || seen(byId(MY + "_trigger1")))) draw(); }, 1000);
 })();
