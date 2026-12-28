@@ -19,7 +19,7 @@
     code: /\/issue\/step(Indvdl)?Isue\.sg$/, issue: /\/issue\/step(Indvdl)?IsueCert\w+\.sg$/, issued: /\/issue\/step(Indvdl)?IsueCmplt\.sg$/,
     list: /\/usrsch\/usrSchList\.sg$/, detail: /\/usrsch\/usrSchDetailView\.sg$/ };
   const at = Object.keys(PAGES).find((k) => PAGES[k].test(page));
-  if (!at) return;
+  if (!at) { lost(); return; }
 
   const host = document.createElement("div");
   host.id = "e9pay-kica";
@@ -80,8 +80,39 @@
   const FIXED = ["Исправил в E9pay — заполнить заново", "Исправил на сайте — дальше"];
   const rows = (res) => res.map(([k, v]) => { const d = make("div", "r"); d.append(make("span", "", k), make("span", v === "готово" ? "ok" : "bad", v)); return d; });
 
+  // Главная страница → «신청하기», не торопясь: если открыть заявку сразу, сайт отвечает ошибкой
+  async function openApply(job) {
+    say(`${job.name}\nОткрываю заявку…`, other());
+    await until(() => document.readyState === "complete", 30);
+    const link = await until(() => [...document.querySelectorAll('a[href*="/apply/applyIndvdlIssue.sg"]')].find(seen), 10);
+    await calm();
+    await calm();
+    await R.gate();
+    if (!R.on("apply")) return;
+    if (link) { click(link); await sleep(12000); }
+    R.need("Заявка не открылась. Нажмите «신청하기» сами — дальше продолжу.");
+  }
+  // Вместо заявки — ошибка: один раз начать с главной самому, потом спросить
+  async function retryApply() {
+    if (R.route.flags.applyRetry && await R.need("Сайт KICA не открыл заявку. Подождите немного и начните еще раз.", ["Начать еще раз"]) !== 0) return;
+    await R.flag("applyRetry");
+    await R.work();
+    await R.gate();
+    if (R.on("apply")) location.assign("/web-signra/main.sg");
+  }
+  async function lost() {                       // незнакомая страница KICA посреди открытия заявки
+    if (!/\.signra\.com$/.test(location.hostname) || window.opener || /print|popup/i.test(page)) return;
+    await R.ready;
+    const job = (await send({ t: "job" })) || {};
+    if (!R.on("apply") || job.step !== "fill") return;
+    await sleep(4000);
+    return retryApply();
+  }
+
   async function fillForm(job, again) {
     const form = () => seen(document.getElementById("devOrdrrNm"));
+    const consent = () => ["prodIAgreeAll", "initActsAgreFrm"].some((id) => seen(document.getElementById(id)));
+    if (R.on("apply") && !(await until(() => form() || consent(), 15))) return retryApply();
     if (!form()) {
       say(`${job.name}\n\nОтметьте согласие (모두동의) и нажмите «확인» — дальше заполню сам.`, other());
       R.need("Отметьте согласие с условиями (모두동의) и нажмите «확인».");
@@ -319,7 +350,7 @@
     }
     if (at === "main") {
       if (job.step !== "fill") return choose();
-      return R.on("apply") ? location.assign(new URL("/web-signra/apply/applyIndvdlIssue.sg", location.origin).href) : say(job.name, other());
+      return R.on("apply") ? openApply(job) : say(job.name, other());
     }
     if (!job.name) return at === "list" || at === "applied" ? choose() : host.remove();
     if (at === "applied") {

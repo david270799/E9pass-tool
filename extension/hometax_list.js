@@ -458,9 +458,26 @@
   }
   async function follow() {
     const name = R.route.name, words = name.toUpperCase().split(/[^A-Z]+/).filter((w) => w.length > 2);
+    // кнопка входа «공동·금융인증»; сертификат в окне выберет hometax_cert.js, пароль — человек
+    const entry = () => all('[id$="_loginboxFrame_anchor22"]').find(seen) || all("a").find((e) => seen(e) && ko(e.textContent) === "공동금융인증");
+    await until(() => byId(HOME) || entry(), 12);
     if (!byId(HOME)) {
-      R.need(`Войдите в Хомтакс с сертификатом клиента: ${name}.`);
-      while (!byId(HOME)) { if (!R.on("hometax")) return; await registration(); await sleep(700); }
+      let pressed = null;
+      const ask = () => R.need(`Войдите в Хомтакс с сертификатом клиента: ${name}.`, ["Открыть окно входа еще раз"])
+        .then((i) => { if (i === 0) { pressed = null; ask(); } });
+      ask();
+      while (!byId(HOME)) {
+        if (!R.on("hometax")) return;
+        await registration();
+        const ok = all('input[id$="_btn_confirm"]').find(seen);             // «сертификат не зарегистрирован, зарегистрировать?»
+        if (ok) {
+          const m = text(byId(ok.id.replace(/btn_confirm$/, "tbx_message")));
+          if (/인증서/.test(m) && /등록/.test(m)) { await R.pace(); ok.click(); await sleep(1500); }
+        }
+        const e = entry();
+        if (e && e !== pressed) { pressed = e; await R.pace(); await R.gate(); if (seen(e)) e.click(); }
+        await sleep(700);
+      }
       await sleep(2500);                       // главная после входа дорисовывается
     }
     if (!panel) draw();

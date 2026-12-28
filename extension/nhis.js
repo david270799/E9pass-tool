@@ -106,31 +106,79 @@
   }
 
   // Первый вход клиента: сайт просит зарегистрировать сертификат. Номер ID-карты впишу сам, сертификат и пароль — человек
+  const press = (el, how = "click") => el.dispatchEvent(new CustomEvent("e9pay-" + how, { bubbles: true }));   // см. page_click.js
+  const letters = (t) => (t || "").replace(/[^a-z가-힣]/gi, "").toLowerCase();
+  async function wait(get, sec) {
+    for (let i = 0; i < sec * 4; i++) { const v = get(); if (v) return v; await sleep(250); }
+    return null;
+  }
+  // Окно сертификата: открыть → 하드디스크 → строка клиента. Пароль и «확인» — человек
+  async function certificate(open) {
+    await R.work();                             // дальше сам, пока не дойдет до пароля
+    await R.pace();
+    await R.gate();
+    if (!R.on("nhis")) return;
+    press(open);
+    const name = R.route.name, hdd = await wait(() => { const b = document.getElementById("xwup_media_hdd"); return seen(b) && b; }, 25);
+    let row = null;
+    if (hdd) {
+      await R.pace();
+      press(hdd);
+      const until = (tr) => (/20\d\d-\d\d-\d\d/.exec(tr.textContent) || [""])[0];
+      const mine = () => [...document.querySelectorAll("#xwup_cert_table tbody tr")].filter((tr) => seen(tr) && letters(tr.textContent).includes(letters(name)))
+        .sort((a, b) => until(b).localeCompare(until(a)))[0];               // несколько — с самым поздним сроком
+      row = await wait(mine, 10);
+      if (row) {
+        await R.pace();
+        press(row.querySelector("td:nth-of-type(2) div") || row.querySelector("td") || row, "press");
+        await sleep(400);
+        row = /selected/.test((mine() || row).className) ? row : null;
+      }
+      const pw = [...document.querySelectorAll('#xwup_certselect_tek_input1, #xwup_certselect_lite_input1')].find(seen);
+      if (pw) pw.focus();
+    }
+    const text = row ? `Выбран сертификат: ${name}. Введите пароль и нажмите «확인».`
+      : `${hdd ? "" : "Окно сертификата не открылось. "}Выберите сертификат клиента: ${name}, введите пароль и нажмите «확인».`;
+    R.need(text, ["Открыть окно сертификата еще раз"]).then((i) => { if (i === 0) certificate(open); });
+  }
+  // Кнопка входа: на главной «로그인», на странице входа — «공동·금융 인증서»
+  let entered = false;
+  async function login() {
+    if (entered) return;
+    const onLogin = location.pathname === "/nhis/etc/personalLoginPage.do";
+    const link = await wait(() => (onLogin ? [...document.querySelectorAll("a.login-link")].find((a) => seen(a) && /^공동금융인증서/.test(a.textContent.replace(/[^가-힣]/g, "")))
+      : [...document.querySelectorAll('a[href*="personalLoginPage.do"]')].find(seen)), 8);
+    if (!link || entered) return;
+    entered = true;
+    if (onLogin) return certificate(link);
+    await R.work();
+    await R.pace();
+    await R.gate();
+    if (R.on("nhis")) press(link);
+  }
+
   let registered = null;
   async function registration() {
     const text = document.getElementById("modal-message"), ok = document.getElementById("modal-confirm");
     if (/personalSignLoginNew/.test(location.pathname) && seen(ok) && text && /인증서/.test(text.textContent) && /등록/.test(text.textContent)) {
+      await R.work();
       await R.pace();
       ok.click();                               // «сертификат не зарегистрирован, зарегистрировать?»
       return;
     }
     if (/regPersonalSignNew/.test(location.pathname)) {
       const login = document.querySelector('#cms-content a[href*="personalLoginPage.do"]');
-      if (seen(login) && registered !== login) { registered = login; await R.pace(); login.click(); }
+      if (seen(login) && registered !== login) { registered = login; await R.work(); await R.pace(); login.click(); }
       return;
     }
     const a = document.getElementById("juminNo1"), b = document.getElementById("juminNo2");
     if (!seen(a) || !seen(b) || registered === a) return;
     registered = a;
+    await R.work();
     if (!(await R.idCard(a, b))) return;
     const go = [...document.querySelectorAll('#Register-Certificate button[onclick*="regSign"]')].find(seen);
-    const say = "Номер ID-карты введен. Выберите сертификат клиента и введите пароль.";
-    if (!go) { R.need(`${say} Сначала нажмите «인증서선택».`); return; }
-    await R.pace();
-    await R.gate();
-    if (!R.on("nhis")) return;
-    go.click();
-    R.need(say);
+    if (!go) { R.need("Номер ID-карты введен. Нажмите «인증서선택», выберите сертификат клиента и введите пароль."); return; }
+    return certificate(go);
   }
 
   // Маршрут: дождаться входа и начать самому
@@ -146,7 +194,8 @@
       if (!inside) {
         if (!R.route.flags.nhisLogin) await R.flag("nhisLogin");       // вход на глазах у маршрута — значит, свежий
         const text = `Войдите на nhis.or.kr с сертификатом клиента: ${R.route.name}. Если сайт попросит зарегистрировать сертификат — зарегистрируйте.`;
-        if (last !== text && !registered) { last = text; R.need(text); }
+        if (last !== text && !registered && !entered) { last = text; R.need(text); }
+        if (!SIGN.test(location.pathname)) await login();
         continue;
       }
       if (!R.route.flags.nhisLogin) {           // уже был вход: возможно, прошлого клиента

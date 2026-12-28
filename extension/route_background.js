@@ -1,7 +1,7 @@
 // Маршрут клиента: заявка → RA → выпуск → Хомтакс → страховка. Общий для всех вкладок, только в памяти Chrome.
 const ROUTE_STEPS = ["apply", "ra", "issue", "hometax", "nhis"];
 const ROUTE_URL = {
-  apply: ["https://*.signra.com/*", "https://e9pay.signra.com:4433/web-signra/apply/applyIndvdlIssue.sg"],
+  apply: ["https://*.signra.com/*", "https://e9pay.signra.com:4433/web-signra/main.sg"],   // не сразу на заявку: сайт отвечает ошибкой
   issue: KICA_ISSUE,
   hometax: ["https://hometax.go.kr/*", "https://hometax.go.kr/"],
   nhis: ["https://www.nhis.or.kr/*", "https://www.nhis.or.kr/nhis/index.do"],
@@ -124,7 +124,14 @@ const CLIENT_SITES = [["https://hometax.go.kr/*", "https://hometax.go.kr/"], ["h
 async function routeLogout() {
   const press = () => {
     const b = [...document.querySelectorAll("a, button, input[type=button]")].find((e) => /^(로그아웃|logout)$/i.test((e.textContent || e.value || "").trim()));
-    if (b) { window.confirm = () => true; b.click(); }   // «выйти?» — да: человек уже нажал «Понятно»
+    if (b) {                                    // «выйти?» — да: человек уже нажал «Понятно»
+      window.confirm = () => true;
+      b.click();
+      setTimeout(() => {
+        const ok = [...document.querySelectorAll('input[id$="_btn_confirm"], #modal-confirm')].find((e) => e.getClientRects().length);
+        if (ok) ok.click();
+      }, 1200);
+    }
     return !!b;
   };
   for (const [match, home] of CLIENT_SITES) {
