@@ -157,8 +157,19 @@
   }
   async function found(job) {
     await R.pace();
-    const rows = [...new Set([...document.querySelectorAll('a[onclick*="goDetail"]')].map((a) => a.closest("tr")))]
-      .filter((tr) => tr && same(tr.innerText).includes(same(job.name)) && tr.innerText.includes(job.birth));
+    // В списке RA имя закрыто звездочками («m****h»); полностью оно — в подсказке флажка строки.
+    // Нет подсказки — сверяем первую и последнюю буквы: полное имя еще раз проверит страница заявки.
+    const isHis = (tr) => {
+      const box = tr.querySelector('input[type="checkbox"][title]');
+      if (box && same(box.title) && !box.title.includes("*")) return same(box.title) === same(job.name);
+      const names = [...tr.querySelectorAll("td")].map((td) => td.textContent.replace(/\s+/g, "").toLowerCase());
+      const his = same(job.name);
+      return names.some((n) => same(n) === his || (/^[a-z가-힣]\*{2,}[a-z가-힣]$/.test(n) && n[0] === his[0] && n.at(-1) === his.at(-1)));
+    };
+    let rows = [...new Set([...document.querySelectorAll('a[onclick*="goDetail"]')].map((a) => a.closest("tr")))]
+      .filter((tr) => tr && tr.innerText.includes(job.birth) && isHis(tr));
+    const waiting = rows.filter((tr) => /인가\s*대기/.test(tr.innerText));     // старые заявки уже подтверждены
+    if (rows.length > 1 && waiting.length === 1) rows = waiting;
     if (rows.length === 1) {
       await send({ t: "set", set: { step: "detail" } });
       return click(rows[0].querySelector('a[onclick*="goDetail"]'));
