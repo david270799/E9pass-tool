@@ -25,6 +25,7 @@ async function handle(msg, sender) {
   let job = await load();
 
   if (msg.t === "start") {             // список: сейчас будет нажата «보기» для документа name
+    await ask("/hometax/begin");
     await save({ name: msg.name, list: tab, popup: null, stage: "open", publicAt: null });
     return { ok: true };
   }

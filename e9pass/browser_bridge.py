@@ -157,9 +157,13 @@ class _Handler(BaseHTTPRequestHandler):
                 from . import hometax
                 folder = self.get_inbox()
                 self._send(200, {"folder": folder, "leftovers": hometax.leftovers(folder) if folder else []})
+            elif url.path == "/hometax/begin":
+                from . import hometax
+                hometax.begin()
+                self._send(200, {"ok": True})
             elif url.path == "/hometax/saved":
                 from . import hometax
-                self._send(200, {"saved": hometax.is_saved(self.get_inbox(), q.get("name", [""])[0])})
+                self._send(200, {"saved": hometax.collect(self.get_inbox(), q.get("name", [""])[0])})
             else:
                 self._send(404, {"error": "unknown"})
         except Exception as e:  # noqa: BLE001

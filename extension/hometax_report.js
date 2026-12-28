@@ -32,6 +32,12 @@
     document.title = job.name;
     await sleep(100);
     printButton().click();
+    // просмотрщик открывает свое окно «PDF / страницы» с еще одной кнопкой «인쇄»
+    for (let k = 0; k < 40; k++) {
+      await sleep(250);
+      const b = [...document.querySelectorAll('.report_popup_view button.report_view_button[title="인쇄"]')].find((x) => x.offsetParent !== null);
+      if (b) { b.click(); return; }
+    }
     return;
   }
 })();

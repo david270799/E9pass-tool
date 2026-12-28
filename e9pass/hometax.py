@@ -2,12 +2,14 @@
 
 Кнопки на сайте нажимает расширение E9pay (extension/hometax*.js). Окно печати расширение
 подтвердить не может, поэтому Chrome запускается с --kiosk-printing и своим профилем: печать
-в нем без вопросов сохраняется в PDF в общую папку документов. Обычный Chrome не меняется.
+в нем без вопросов сохраняется в PDF в служебную папку, откуда E9pay перекладывает файл в общую
+папку документов с нужным именем (как назовет файл сам Chrome — неважно). Обычный Chrome не меняется.
 """
 
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -39,6 +41,13 @@ def find_chrome() -> Optional[Path]:
 
 def profile_dir() -> Path:
     return config.data_dir() / "chrome-hometax"
+
+
+def staging_dir() -> Path:
+    """Сюда печатает Chrome; здесь бывает только один файл — текущий документ."""
+    path = config.data_dir() / "hometax-pdf"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
 
 
 def _read(path: Path) -> dict:
@@ -83,18 +92,13 @@ def write_preferences(folder: Path, profile: Optional[Path] = None):
     path.write_text(json.dumps(prefs, ensure_ascii=False), encoding="utf-8")
 
 
-def saving_folder(profile: Optional[Path] = None) -> str:
-    """Куда сохраняет PDF этот Chrome сейчас (папка задается при запуске)."""
-    return _read((profile or profile_dir()) / "Default" / "Preferences").get("savefile", {}).get("default_directory", "")
-
-
-def launch(folder: Path, chrome: Optional[Path] = None):
+def launch(chrome: Optional[Path] = None):
     """Открыть Хомтакс в отдельном Chrome. Уже открыт — просто новая вкладка в нем же."""
     chrome = chrome or find_chrome()
     if not chrome:
         raise FileNotFoundError("Google Chrome не найден на этом компьютере.")
     if not is_running():
-        write_preferences(folder)  # работающий Chrome перезаписал бы файл своими настройками
+        write_preferences(staging_dir())  # работающий Chrome перезаписал бы файл своими настройками
     subprocess.Popen([str(chrome), f"--user-data-dir={profile_dir()}", "--kiosk-printing",
                       "--no-first-run", "--no-default-browser-check", START_URL])
 
@@ -109,14 +113,35 @@ def leftovers(folder: str) -> List[str]:
         return []
 
 
-def is_saved(folder: str, name: str) -> bool:
-    """Файл «25.pdf» появился в папке и записан до конца."""
-    if not folder or not NAME.fullmatch(name):
-        return False
+def begin():
+    """Перед новым документом: убрать то, что осталось от неудачного прошлого."""
+    for f in staging_dir().glob("*.pdf"):
+        f.unlink(missing_ok=True)
+
+
+def _complete(path: Path) -> bool:
     try:
-        with open(Path(folder) / f"{name}.pdf", "rb") as f:
+        with open(path, "rb") as f:
             f.seek(0, os.SEEK_END)
             f.seek(max(0, f.tell() - 1024))
             return b"%%EOF" in f.read()
     except OSError:
         return False
+
+
+def collect(folder: str, name: str) -> bool:
+    """Напечатанный PDF записан до конца — переложить его в общую папку как «25.pdf». Чужой файл не затирается."""
+    if not folder or not NAME.fullmatch(name):
+        return False
+    target = Path(folder) / f"{name}.pdf"
+    done = [f for f in staging_dir().glob("*.pdf") if _complete(f)]
+    if len(done) != 1 or target.exists():
+        return False
+    part = target.with_suffix(".part")          # папка может быть сетевой: готовое имя появляется сразу целиком
+    try:
+        shutil.copyfile(done[0], part)
+        os.rename(part, target)
+        done[0].unlink()
+    except OSError:
+        return False
+    return True

@@ -52,14 +52,9 @@ def open_hometax(parent):
         if not folder:
             return
         set_inbox_folder(folder)
-    running = hometax.is_running()
-    if running and hometax.saving_folder() and Path(hometax.saving_folder()) != Path(folder):
-        QMessageBox.warning(parent, "Хомтакс → PDF", "Общая папка изменилась. Закройте все окна Chrome для "
-                            "Хомтакса и откройте его отсюда еще раз — иначе PDF попадут в прежнюю папку.")
-        return
-    if not running and not hometax.extension_installed() and SetupDialog(parent).exec() != QDialog.Accepted:
+    if not hometax.is_running() and not hometax.extension_installed() and SetupDialog(parent).exec() != QDialog.Accepted:
         return
     try:
-        hometax.launch(Path(folder))
+        hometax.launch()
     except OSError as e:
         QMessageBox.warning(parent, "Хомтакс → PDF", str(e))
