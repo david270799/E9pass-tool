@@ -205,25 +205,66 @@
   }
 
   // ---------------------------------------------------------------- выпуск
+  // Эта часть сайта выдает ошибку, если открыть ее не через меню «발급» или ввести и нажать все сразу.
+  // Поэтому по шагам, как человек: меню → первое поле → второе поле → «확인», перед каждым действием 1–1,7 с
+  const calm = () => sleep(1000 + Math.random() * 700);
+  async function typeInto(el, value) {          // по одному знаку: сайт следит за нажатиями клавиш
+    click(el);
+    el.focus();
+    const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+    for (let i = 0; i <= value.length; i++) {
+      const key = { key: value[i - 1] || "Backspace", bubbles: true };
+      el.dispatchEvent(new KeyboardEvent("keydown", key));
+      set.call(el, value.slice(0, i));
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+      el.dispatchEvent(new KeyboardEvent("keyup", key));
+      await sleep(60 + Math.random() * 90);
+    }
+    el.dispatchEvent(new Event("change", { bubbles: true }));
+    el.blur();
+  }
+  async function openIssue(job) {               // меню «발급»: страница откроется заново, и начнется code()
+    say(`${job.name}\nОткрываю «발급»…`);
+    const menu = await until(() => [...document.querySelectorAll('#gnbNav a[href*="/issue/stepIsue.sg"], .dep1 a[href*="/issue/stepIsue.sg"]')].find(seen), 10);
+    await calm();
+    await R.gate();
+    await send({ t: "set", set: { step: "codes" } });
+    if (menu) { click(menu); await sleep(8000); }
+    return code(job);                           // меню не нашлось или не сработало
+  }
   async function code(job) {
     const a = document.getElementById("authCode"), b = document.getElementById("authReference"), go = document.getElementById("issueAction");
     if (!a || !b || !go) return say("Поля 등록번호 не найдены.", other());
-    a.value = job.code;
-    b.value = job.ref;
-    for (const e of [a, b]) for (const t of ["input", "change"]) e.dispatchEvent(new Event(t, { bubbles: true }));
-    await send({ t: "set", set: { step: "disk", code: "", ref: "" } });
-    say(`${job.name}\n등록번호 введен.`);
-    await R.pace();
+    await until(() => document.readyState === "complete", 20);
+    say(`${job.name}\nВвожу 등록번호…`);
+    await calm();
+    await typeInto(a, job.code);
+    await calm();
+    await typeInto(b, job.ref);
+    await calm();
+    await R.gate();
+    if (a.value !== job.code || b.value !== job.ref) return again(job, "Сайт изменил введенный 등록번호.");
+    await send({ t: "set", set: { step: "sent" } });
+    say(`${job.name}\n등록번호 введен, нажимаю «확인»…`);
     click(go);
+    await sleep(12000);                         // обычно открывается следующая страница
+    return again(job, "Сайт не принял 등록번호.");
+  }
+  async function again(job, what) {             // номер не потерян: можно ввести еще раз
+    const err = window.__e9paySiteError();
+    say(`${job.name}\n${what}`, other());
+    if (await R.need(`${what}${err ? `\nСайт пишет: ${err}` : ""}`, ["Ввести еще раз"]) !== 0) return;
+    await window.__e9payCloseSiteError();
+    return openIssue(job);
   }
   async function disk(job) {
     say(`${job.name}\nВыбираю 하드디스크…`);
     const hdd = () => [...document.querySelectorAll("#MediaSet_2 button")].find((x) => x.textContent.trim() === "하드디스크" && seen(x));
     const b = await until(hdd, 40);
     if (b) {
-      await R.pace();
+      await calm();
       click(b);
-      await R.pace();
+      await calm();
       const ok = document.querySelector("#nx-targetMedia-select .btn-ok");
       if (seen(ok)) click(ok);
     }
@@ -259,11 +300,16 @@
       : say(job.name, button("Найти этого клиента", () => find(job)), other());
     if (at === "detail") return detail(job);
     if (at === "code") {
-      if (job.step === "issue" && job.code) return code(job);
+      if (job.code && job.step === "issue") return openIssue(job);
+      if (job.code && job.step === "codes") return code(job);
+      if (job.code && job.step === "sent") return again(job, "Сайт вернул на ввод 등록번호.");
       if (R.on("issue")) R.need("Сайт вернул на ввод 등록번호. Введите его вручную или нажмите этап «RA» вверху, чтобы взять заново.");
       return say(`${job.name}\n등록번호 появится здесь после подтверждения в RA.`, other());
     }
-    if (at === "issue") return job.step === "disk" ? disk(job) : undefined;
+    if (at === "issue") {                       // номер принят — больше он не нужен
+      if (job.step === "sent") await send({ t: "set", set: { step: "disk", code: "", ref: "" } });
+      return job.step === "sent" || job.step === "disk" ? disk(job) : undefined;
+    }
     if (at === "issued") {
       say(`✓ Сертификат выпущен: ${job.name}\n\n${R.on("issue") ? "Открываю Хомтакс…" : "Теперь войдите с ним в Хомтакс."}`);
       await R.work();
