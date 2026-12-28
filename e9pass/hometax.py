@@ -96,7 +96,8 @@ def write_preferences(folder: Path, profile: Optional[Path] = None):
         "isHeaderFooterEnabled": False, "isCssBackgroundEnabled": True})}
     prefs.setdefault("savefile", {})["default_directory"] = str(folder)
     exceptions = prefs.setdefault("profile", {}).setdefault("content_settings", {}).setdefault("exceptions", {})
-    for site in ("[*.]hometax.go.kr:443", "[*.]signra.com:4433", "webra.signgate.com:443"):
+    for site in ("[*.]hometax.go.kr:443", "[*.]signra.com:4433", "webra.signgate.com:443",
+                 "www.signgate.com:443"):
         exceptions.setdefault("popups", {})[f"https://{site},*"] = {"setting": 1}
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(prefs, ensure_ascii=False), encoding="utf-8")

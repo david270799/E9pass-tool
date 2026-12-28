@@ -4,6 +4,8 @@ const kicaLoad = async () => {
   const { kica } = await chrome.storage.session.get("kica");
   return kica && Date.now() - kica.at < 180 * 60000 ? kica : null;
 };
+// Выпуск — на основном сайте KICA: на e9pay.signra.com та же страница часто выдает ошибку
+const KICA_ISSUE = ["https://www.signgate.com/issue/*", "https://www.signgate.com/issue/stepIndvdlIsue.sg"];
 const KICA_RA = "https://webra.signgate.com/certmng/certmng/usrsch/usrSchList.sg";
 
 async function kicaOpen(match, url) {          // уже открытая вкладка этого сайта или новая
@@ -36,7 +38,7 @@ async function kicaHandle(msg) {
   }
   if (msg.t === "issue") {
     await chrome.storage.session.set({ kica: { ...job, step: "issue", code: msg.code, ref: msg.ref } });
-    await kicaOpen("https://*.signra.com/web-signra/issue/*", new URL("/web-signra/issue/stepIsue.sg", job.site || "https://e9pay.signra.com:4433").href);
+    await kicaOpen(...KICA_ISSUE);
   }
   if (msg.t === "clear") await chrome.storage.session.remove("kica");
   return { ok: true };

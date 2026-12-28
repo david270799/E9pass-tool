@@ -15,7 +15,8 @@
   const R = window.__e9payRoute;                // общая полоска этапов
   const page = location.pathname;
   const PAGES = { apply: /\/apply\/applyIndvdlIssue\.sg$/, main: /\/main\.sg$/, applied: /\/searchIndvdlApplyCompletion\.sg$/,
-    code: /\/issue\/stepIsue\.sg$/, issue: /\/issue\/stepIsueCertIsue\.sg$/, issued: /\/issue\/stepIsueCmplt\.sg$/,
+    // выпуск: www.signgate.com (stepIndvdlIsue…) или e9pay.signra.com (stepIsue…)
+    code: /\/issue\/step(Indvdl)?Isue\.sg$/, issue: /\/issue\/step(Indvdl)?IsueCert\w+\.sg$/, issued: /\/issue\/step(Indvdl)?IsueCmplt\.sg$/,
     list: /\/usrsch\/usrSchList\.sg$/, detail: /\/usrsch\/usrSchDetailView\.sg$/ };
   const at = Object.keys(PAGES).find((k) => PAGES[k].test(page));
   if (!at) return;
@@ -225,7 +226,7 @@
   }
   async function openIssue(job) {               // меню «발급»: страница откроется заново, и начнется code()
     say(`${job.name}\nОткрываю «발급»…`);
-    const menu = await until(() => [...document.querySelectorAll('#gnbNav a[href*="/issue/stepIsue.sg"], .dep1 a[href*="/issue/stepIsue.sg"]')].find(seen), 10);
+    const menu = await until(() => [...document.querySelectorAll('a[href*="/issue/stepIsue.sg"], a[href*="/issue/stepIndvdlIsue.sg"]')].find(seen), 10);
     await calm();
     await R.gate();
     await send({ t: "set", set: { step: "codes" } });
@@ -235,8 +236,9 @@
   async function code(job) {
     const a = document.getElementById("authCode"), b = document.getElementById("authReference"), go = document.getElementById("issueAction");
     if (!a || !b || !go) return say("Поля 등록번호 не найдены.", other());
-    await until(() => document.readyState === "complete", 20);
+    await until(() => document.readyState === "complete", 30);
     say(`${job.name}\nВвожу 등록번호…`);
+    await calm();                               // после загрузки сайт еще запускает свою программу защиты
     await calm();
     await typeInto(a, job.code);
     await calm();
@@ -247,7 +249,7 @@
     await send({ t: "set", set: { step: "sent" } });
     say(`${job.name}\n등록번호 введен, нажимаю «확인»…`);
     click(go);
-    await sleep(12000);                         // обычно открывается следующая страница
+    await until(() => window.__e9paySiteError(), 20);   // обычно за это время открывается следующая страница
     return again(job, "Сайт не принял 등록번호.");
   }
   async function again(job, what) {             // номер не потерян: можно ввести еще раз
@@ -269,9 +271,19 @@
       if (seen(ok)) click(ok);
     }
     say(`${job.name}\n\n${b ? "" : "Выберите 하드디스크. "}Введите пароль сертификата два раза и нажмите «확인».`);
-    R.need(`${b ? "" : "Выберите 하드디스크. "}Введите пароль сертификата два раза и нажмите «확인».`);
+    // кнопка — на случай, если страницу «готово» узнать не удалось
+    R.need(`${b ? "" : "Выберите 하드디스크. "}Введите пароль сертификата два раза и нажмите «확인».`, ["Сертификат уже выпущен — дальше"])
+      .then((i) => { if (i === 0) issued(job); });
     const pw = await until(() => { const p = document.getElementById("nx_issue_cert_pw"); return seen(p) && p; }, 20);
     if (pw) pw.focus();
+  }
+
+  async function issued(job) {
+    say(`✓ Сертификат выпущен: ${job.name}\n\n${R.on("issue") ? "Открываю Хомтакс…" : "Теперь войдите с ним в Хомтакс."}`);
+    await R.work();
+    await sleep(3000);
+    if (R.on("issue")) await R.next();
+    await send({ t: "clear" });
   }
 
   async function start() {
@@ -310,13 +322,7 @@
       if (job.step === "sent") await send({ t: "set", set: { step: "disk", code: "", ref: "" } });
       return job.step === "sent" || job.step === "disk" ? disk(job) : undefined;
     }
-    if (at === "issued") {
-      say(`✓ Сертификат выпущен: ${job.name}\n\n${R.on("issue") ? "Открываю Хомтакс…" : "Теперь войдите с ним в Хомтакс."}`);
-      await R.work();
-      await sleep(3000);
-      if (R.on("issue")) await R.next();
-      await send({ t: "clear" });
-    }
+    if (at === "issued") return issued(job);
   }
   start();
 })();

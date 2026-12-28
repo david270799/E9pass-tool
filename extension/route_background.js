@@ -2,7 +2,7 @@
 const ROUTE_STEPS = ["apply", "ra", "issue", "hometax", "nhis"];
 const ROUTE_URL = {
   apply: ["https://*.signra.com/*", "https://e9pay.signra.com:4433/web-signra/apply/applyIndvdlIssue.sg"],
-  issue: ["https://*.signra.com/web-signra/issue/*", "https://e9pay.signra.com:4433/web-signra/issue/stepIsue.sg"],
+  issue: KICA_ISSUE,
   hometax: ["https://hometax.go.kr/*", "https://hometax.go.kr/"],
   nhis: ["https://www.nhis.or.kr/*", "https://www.nhis.or.kr/nhis/index.do"],
 };
