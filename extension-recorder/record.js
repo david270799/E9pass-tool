@@ -13,9 +13,9 @@
   });
   const send = (step) => { try { chrome.runtime.sendMessage({ t: "step", step }).catch(() => {}); } catch (_e) { /* расширение обновлено */ } };
 
-  const NAMED = "button,label,th,legend,[role=button],[role=tab],[role=menuitem],input[type=button],input[type=submit]";
+  const NAMED = "button,label,th,legend,input[type=button],input[type=submit]";
   const CONTROLS = "button,a,input,select,textarea,iframe,[role=button],[role=tab],[onclick]";
-  const digits = (s) => s.replace(/\d{3,}/g, (d) => (/^20\d\d$/.test(d) ? d : "9".repeat(d.length)));
+  const digits = (s) => s.replace(/\S+@\S+/g, "X@X").replace(/\d{3,}/g, (d) => (/^20\d\d$/.test(d) ? d : "9".repeat(d.length)));
   const hide = (s) => s.replace(/\d/g, (d, i) => (/^20[0-4]\d$/.test(s.trim()) ? d : "9")).replace(/[가-힣]/g, "가").replace(/[^\d가\W_]|[а-яё]/gi, "X");
   // подпись кнопки; внутри ячейки таблицы ссылкой бывает ФИО — такие не раскрываем
   const isNamed = (el) => !!(el && el.closest && el.closest(NAMED));

@@ -4,10 +4,17 @@ const cleanUrl = (u) => {                       // без параметров: 
 };
 
 let queue = Promise.resolve();                  // по одному, иначе одновременные шаги потеряются
-function add(step) {
+// Только вкладки, с которыми человек работает: активная в начале, те, где он что-то нажал, и открытые из них.
+// Остальные открытые вкладки (почта, мессенджеры) в запись не попадают.
+function add(step, touch) {
   queue = queue.then(async () => {
-    const { recording, steps = [], started } = await chrome.storage.local.get(["recording", "steps", "started"]);
+    const { recording, steps = [], started, tabs = [] } = await chrome.storage.local.get(["recording", "steps", "started", "tabs"]);
     if (!recording) return;
+    if (step.tab !== undefined && !tabs.includes(step.tab)) {
+      if (!touch && !tabs.includes(step.from)) return;
+      tabs.push(step.tab);
+      await chrome.storage.local.set({ tabs });
+    }
     steps.push({ n: steps.length + 1, sec: Math.round((Date.now() - started) / 100) / 10, ...step });
     await chrome.storage.local.set({ steps });
   }).catch(() => {});
@@ -67,7 +74,8 @@ async function pictureNow() {                   // без нажатия: поя
 async function start() {
   const old = Object.keys(await chrome.storage.local.get(null)).filter((k) => k.startsWith("shot:"));
   await chrome.storage.local.remove(old);
-  await chrome.storage.local.set({ recording: true, steps: [], started: Date.now() });
+  const [active] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+  await chrome.storage.local.set({ recording: true, steps: [], started: Date.now(), tabs: active ? [active.id] : [] });
   await chrome.action.setBadgeBackgroundColor({ color: "#E5484D" });
   await chrome.action.setBadgeText({ text: "REC" });
   for (const t of await chrome.tabs.query({ url: ["http://*/*", "https://*/*"] })) {   // уже открытые вкладки
@@ -86,7 +94,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   const run = msg.t === "start" ? start() : msg.t === "stop" ? stop()
     : msg.t === "note" ? pictureNow().then((shot) => add({ do: "заметка", text: msg.text, shot }))
     : msg.t === "shot" && sender.tab && sender.tab.active ? picture(sender.tab, msg.id, sender.frameId, msg.x, msg.y)
-    : msg.t === "step" && sender.tab ? add({ tab: sender.tab.id, frame: sender.frameId, url: cleanUrl(sender.url), ...msg.step }) : null;
+    : msg.t === "step" && sender.tab ? add({ tab: sender.tab.id, frame: sender.frameId, url: cleanUrl(sender.url), ...msg.step }, msg.step.do !== "появились кнопки и поля") : null;
   if (!run) return false;
   run.then(() => reply({ ok: true }), (e) => reply({ error: String(e) }));
   return true;

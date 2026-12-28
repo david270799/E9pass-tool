@@ -73,20 +73,21 @@
     done.set(name, "");
   }
 
-  async function one(kind, name, open, show) {
-    await send({ t: "start", kind, name });
+  async function one(kind, name, open, show, pick = 0) {
+    await send({ t: "start", kind, name, pick });
     open();
-    const limit = { open: 60, popup: kind === "tax" ? 420 : 120, printed: kind === "tax" ? 300 : 150 };
-    let stage = "open", since = Date.now(), res = null;
+    const limit = { open: 60, popup: kind === "tax" ? 260 : 120, printed: kind === "tax" ? 300 : 150 };
+    let stage = "open", step = "", count = null, since = Date.now(), res = null;
     while (!res) {
       await sleep(600);
       const st = await send({ t: "poll" });
       if (!st) { res = { error: "перезагрузите страницу" }; break; }
-      if (st.stage === "saved") { res = { ok: true, check: st.check }; break; }
-      if (st.step) show(st.step);
+      if (st.stage === "saved") { res = { ok: true, check: st.check, count: st.count }; break; }
+      if (st.step) { step = st.step; show(step); }
+      if (st.count) count = st.count;
       if (st.stage && st.stage !== stage) { stage = st.stage; since = Date.now(); }
       if (Date.now() - since > limit[stage] * 1000) {
-        res = { error: { open: "окно не открылось", popup: "документ не загрузился", printed: "файл не сохранился" }[stage] };
+        res = { error: { open: "окно не открылось", popup: "документ не загрузился", printed: "файл не сохранился" }[stage] + (step ? ` (${step.replace("…", "")})` : ""), count };
       }
     }
     await send({ t: "end" });
@@ -94,24 +95,38 @@
     return res;
   }
 
-  // Все документы раздела. row: {name, key — содержимое строки, open}
+  // Все документы раздела. row: {name, key — содержимое строки, open, year — для 지급명세서}
+  // В 지급명세서 одна строка — это окно с одним или несколькими документами; номер (25, 25-1, 25-2) сквозной за год.
+  const counts = new Map();                     // строка → сколько в ней документов
   async function documents(stage, rows) {
-    const list = rows();
-    let ok = 0;
-    for (const { name, key } of list) {
-      if (stop) break;
-      if (done.has(name + ".pdf")) {
-        if (done.get(name + ".pdf") !== key) throw new Error("открыт другой клиент — сначала заберите файлы прошлого и обновите страницу (F5)");
-        ok++; line(stage, name, "готово", "ok");
-        continue;
+    const used = {}, broken = new Set();
+    let ok = 0, total = 0;
+    for (const { name: fixed, year, key } of rows()) {
+      for (let pick = 0; pick < (counts.get(key) || 1); pick++) {
+        const n = year ? (used[year] = (used[year] || 0) + 1) : 0;
+        const name = year ? year + (n > 1 ? `-${n - 1}` : "") : fixed;
+        const mark = `${key}#${pick}`;
+        total++;
+        if (stop) { line(stage, name, "не начато"); continue; }
+        if (broken.has(year)) { line(stage, name, `после ${year}`, "bad"); continue; }   // номер пока неизвестен
+        if (done.has(name + ".pdf")) {
+          if (done.get(name + ".pdf") !== mark) throw new Error("открыт другой клиент — сначала заберите файлы прошлого и обновите страницу (F5)");
+          ok++; line(stage, name, "готово", "ok");
+          continue;
+        }
+        let res = null;
+        for (let attempt = 0; attempt < 2 && !stop && !(res && res.ok); attempt++) {   // не вышло — еще одна попытка
+          line(stage, name, attempt ? "еще раз…" : "сохраняю…");
+          const row = rows().find((r) => r.key === key);   // таблица могла перерисоваться
+          res = row ? await one(stage.kind, name, row.open, (t) => line(stage, name, t), pick) : { error: "строка пропала" };
+          if (res.count) counts.set(key, res.count);
+        }
+        if (res.ok) { ok++; done.set(name + ".pdf", mark); }
+        else if (year && !counts.has(key)) broken.add(year);
+        line(stage, name, res.ok ? (res.check ? "проверьте" : "готово") : res.error, res.ok ? (res.check ? "warn" : "ok") : "bad");
       }
-      line(stage, name, "сохраняю…");
-      const row = rows().find((r) => r.name === name && r.key === key);   // таблица могла перерисоваться
-      const res = row ? await one(stage.kind, name, row.open, (t) => line(stage, name, t)) : { error: "строка пропала" };
-      if (res.ok) { ok++; done.set(name + ".pdf", key); }
-      line(stage, name, res.ok ? (res.check ? "проверьте" : "готово") : res.error, res.ok ? (res.check ? "warn" : "ok") : "bad");
     }
-    return { ok, total: list.length };
+    return { ok, total };
   }
 
   // ------------------------------------------------------------ разделы
@@ -156,13 +171,11 @@
   const topMenu = (name) => all("#mf_wfHeader_hdGroup911 > li > a").find((a) => ko(text(a)) === name);
 
   const payRows = () => {
-    const years = {};
     return all('[id*="_grdList_"][id$="_tbx_txnrmYm"]').filter(seen).flatMap((y) => {
       const cell = (s) => byId(y.id.replace(/_tbx_txnrmYm$/, s));
       const year = (/20\d\d/.exec(text(y)) || [])[0], btn = cell("_tbx_pymnSpcfRpt") && cell("_tbx_pymnSpcfRpt").querySelector("button");
       if (!year || !btn || text(cell("_tbx_mateKndNm")) !== "근로소득지급명세서") return [];
-      const n = years[year] = (years[year] || 0) + 1;
-      return [{ name: year.slice(2) + (n > 1 ? `-${n - 1}` : ""), key: `${y.id}|${year}|${text(cell("_tbx_sbmtNm"))}`, open: () => btn.click() }];
+      return [{ year: year.slice(2), key: `${y.id}|${year}|${text(cell("_tbx_sbmtNm"))}`, open: () => btn.click() }];
     });
   };
   const gridRow = (el) => text(el.closest("tr"));
@@ -259,23 +272,56 @@
     .box{position:fixed;left:20px;bottom:20px;z-index:2147483000;width:320px;background:#181818;color:#fff;
       border:1px solid #3a3a3a;border-radius:12px;padding:14px;font:13px/1.45 "Segoe UI","Malgun Gothic",sans-serif;
       box-shadow:0 8px 28px rgba(0,0,0,.45)}
-    b{font-size:14px} .list{max-height:340px;overflow:auto;margin:10px 0}
+    b{font-size:14px} .list{max-height:calc(100vh - 210px);overflow:auto;margin:10px 0}
     label{display:flex;gap:8px;align-items:center;padding:4px 0} input{accent-color:#F5C518;width:16px;height:16px;margin:0;flex:none}
     .t{flex:1} .s{flex:none;color:#8c8c8c;max-width:150px;text-align:right}
     .d{display:flex;justify-content:space-between;gap:10px;padding:1px 0 1px 24px;color:#b8b8b8}
     .ok{color:#3DDC84} .bad{color:#FF6B6E} .warn{color:#F5C518}
     button{width:100%;border:0;border-radius:9px;padding:10px;background:#F5C518;color:#121212;font:inherit;font-weight:700;cursor:pointer}
     button.stop{background:transparent;color:#fff;border:1px solid #fff} .msg{margin-top:9px;color:#b8b8b8;white-space:pre-line}
-    .msg:empty{display:none}`;
+    .msg:empty{display:none}
+    .head{display:flex;align-items:center;cursor:move;user-select:none} .head b{flex:1}
+    button.min{width:30px;height:26px;padding:0;background:transparent;color:#fff;border:1px solid #555;border-radius:7px;font-size:16px;line-height:1}
+    button.min:hover{border-color:#F5C518;color:#F5C518}
+    .pill{position:fixed;left:20px;bottom:20px;z-index:2147483000;width:auto;padding:9px 14px;background:#181818;color:#F5C518;
+      border:1px solid #F5C518;border-radius:20px;font:700 13px "Segoe UI","Malgun Gothic",sans-serif;box-shadow:0 4px 14px rgba(0,0,0,.35)}
+    [hidden]{display:none!important}
+    .v{color:#8c8c8c;font-weight:400;font-size:12px}
+    .done{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);z-index:2147483001;width:380px;background:#181818;color:#fff;
+      border:2px solid #3DDC84;border-radius:16px;padding:26px 28px;text-align:center;font:15px/1.5 "Segoe UI","Malgun Gothic",sans-serif;
+      box-shadow:0 0 0 100vmax rgba(0,0,0,.45)}
+    .done.part{border-color:#F5C518} .done .h{font-size:26px;font-weight:700;color:#3DDC84;margin-bottom:8px} .done.part .h{color:#F5C518}
+    .done p{margin:0 0 18px;color:#d0d0d0;white-space:pre-line}`;
   const make = (tag, cls, t) => Object.assign(document.createElement(tag), { className: cls || "", textContent: t || "" });
 
   function draw() {
     const host = make("div");
     host.id = "e9pay-hometax";
     const root = host.attachShadow({ mode: "open" });
-    const box = make("div", "box"), list = make("div", "list"), btn = make("button"), msg = make("div", "msg");
-    box.append(make("b", "", "E9pay: документы клиента"), list, btn, msg);
-    root.append(make("style", "", css), box);
+    const box = make("div", "box"), list = make("div", "list"), btn = make("button", "go"), msg = make("div", "msg");
+    const head = make("b", "", "E9pay: документы клиента ");
+    head.append(make("span", "v", chrome.runtime.getManifest().version));
+    const bar = make("div", "head"), min = make("button", "min", "–"), pill = make("button", "pill", "E9pay");
+    min.title = "Скрыть панель"; pill.title = "Показать панель"; pill.hidden = true;
+    const hide = (on) => { box.hidden = on; pill.hidden = !on; chrome.storage.local.set({ hometaxHidden: on }).catch(() => {}); };
+    min.addEventListener("click", () => hide(true));
+    pill.addEventListener("click", () => hide(false));
+    chrome.storage.local.get("hometaxHidden").then((v) => { if (v.hometaxHidden) hide(true); }).catch(() => {});
+    bar.addEventListener("pointerdown", (e) => {   // перетащить за заголовок
+      if (e.target === min) return;
+      const b = box.getBoundingClientRect(), dx = e.clientX - b.left, dy = e.clientY - b.top;
+      bar.setPointerCapture(e.pointerId);
+      const move = (m) => {
+        box.style.bottom = "auto";
+        box.style.left = Math.max(0, Math.min(innerWidth - 80, m.clientX - dx)) + "px";
+        box.style.top = Math.max(0, Math.min(innerHeight - 40, m.clientY - dy)) + "px";
+      };
+      bar.addEventListener("pointermove", move);
+      bar.addEventListener("pointerup", () => bar.removeEventListener("pointermove", move), { once: true });
+    });
+    bar.append(head, min);
+    box.append(bar, list, btn, msg);
+    root.append(make("style", "", css), box, pill);
     for (const s of STAGES) {
       const row = make("label");
       s.box = Object.assign(make("input"), { type: "checkbox", checked: true });
@@ -288,12 +334,23 @@
       if (running) { stop = true; say("Останавливаю после текущего документа…"); } else run();
     });
     document.documentElement.appendChild(host);
-    panel = { host, btn, msg };
+    panel = { host, btn, msg, root, pill };
     button();
+  }
+  // Отдельное окно в конце: видно издалека, что все закончилось
+  function finished(title, body, part) {
+    const old = panel.root.querySelector(".done");
+    if (old) old.remove();
+    const card = make("div", part ? "done part" : "done"), ok = make("button", "", "Понятно");
+    ok.addEventListener("click", () => card.remove());
+    card.append(make("div", "h", title), make("p", "", body), ok);
+    panel.root.append(card);
+    send({ t: "focus" });
   }
   const say = (t) => { panel.msg.textContent = t; };
   function button() {
-    panel.btn.className = running ? "stop" : "";
+    panel.btn.className = running ? "go stop" : "go";
+    panel.pill.textContent = running ? "E9pay: идет…" : "E9pay";
     panel.btn.textContent = running ? "Остановить" : "Скачать все";
     STAGES.forEach((s) => { s.box.disabled = running; });
   }
@@ -302,6 +359,7 @@
     let d = [...s.docs.children].find((x) => x.dataset.name === name);
     if (!d) { d = make("div", "d"); d.dataset.name = name; d.append(make("span", "", name), make("span")); s.docs.append(d); }
     d.lastChild.textContent = t; d.lastChild.className = cls;
+    d.scrollIntoView({ block: "nearest" });
   }
 
   async function run() {
@@ -336,8 +394,11 @@
     running = false; button();
     STAGES.forEach((s) => { if (failed.length) s.box.checked = failed.includes(s); });   // повторить только неудачное
     if (!failed.length) done.clear();
-    say((failed.length ? "Готово не все: отмечены разделы, которые нужно повторить. Нажмите «Скачать все» еще раз."
-      : "Готово. Теперь в E9pay откройте клиента и нажмите «Забрать».") + (notes.length ? "\n" + notes.join("\n") : ""));
+    say(notes.join("\n"));
+    const lines = chosen.map((x) => `${x.n}. ${x.title}: ${x.state.textContent}`).join("\n");
+    if (stop) finished("Остановлено", lines, true);
+    else if (failed.length) finished("Готово не все", `${lines}\n\nОтмечены разделы, которые нужно повторить. Нажмите «Скачать все» еще раз.`, true);
+    else finished("✓ Сделано", `${lines}\n\nТеперь в E9pay откройте клиента и нажмите «Забрать».`);
   }
 
   setInterval(() => { if (!panel && (byId(HOME) || seen(byId(MY + "_trigger1")))) draw(); }, 1000);

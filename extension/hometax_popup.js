@@ -20,7 +20,14 @@
     if (!what) await sleep(500);
   }
   if (!what) return;
-  const mine = await send({ t: "popup", what });
+  // в одном окне бывает несколько документов за год: список ФИО слева
+  const people = () => [...document.querySelectorAll('td[id^="mf_gridIeXampCtlInqr_cell_"][id$="_2"] a')].filter((a) => a.getClientRects().length);
+  if (what === "pay") {
+    for (let i = 0; i < 40 && !people().length; i++) await sleep(250);
+    await sleep(500);                           // остальные строки списка
+  }
+  const count = people().length || 1;
+  const mine = await send({ t: "popup", what, count });
   if (!mine || !mine.ok) return;
 
   if (what === "pay") {
@@ -29,8 +36,21 @@
       const a = document.querySelector('[id*="group8_"] table a, .left table a, .left td a');
       if (a) a.click();
     });
-    const at = Date.now();
-    await send({ t: "public", at: (await choose("mf_mskApplcYn_input_1")) ? at : 0 });
+    let at = Date.now();
+    if (count === 1) {
+      await send({ t: "public", at: (await choose("mf_mskApplcYn_input_1")) ? at : 0 });
+      return;
+    }
+    // несколько: сначала «공개», дождаться просмотрщика, потом нажать на нужного по счету
+    await send({ t: "reveal", at });
+    if (await choose("mf_mskApplcYn_input_1")) {
+      for (let i = 0, st = {}; i < 40 && !st.shown; i++) { await sleep(500); st = (await send({ t: "state" })) || {}; }
+    }
+    const a = people()[mine.pick];
+    if (!a) return;
+    await send({ t: "public", at: Date.now() });
+    for (const e of ["mousedown", "mouseup"]) a.dispatchEvent(new MouseEvent(e, { bubbles: true, cancelable: true, view: window }));
+    a.click();
   }
 
   if (what === "privacy") {

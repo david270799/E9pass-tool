@@ -51,10 +51,14 @@ function acceptBatchQuestion() {
 async function handle(msg, sender) {
   const tab = sender.tab && sender.tab.id;
   if (msg.t === "folder") return (await ask("/hometax/folder")) || { offline: true };
+  if (msg.t === "focus") {                      // закончили — показать страницу с результатом
+    await chrome.windows.update(sender.tab.windowId, { focused: true }).catch(() => {});
+    return { ok: true };
+  }
   if (msg.t === "screen") return screenshot(sender.tab, msg);
   if (msg.t === "start") {                      // сейчас будет открыт документ name
     await ask("/hometax/begin");
-    await save({ kind: msg.kind, name: msg.name, list: tab, tabs: [], main: null, stage: "open", publicAt: null, batchAt: null, batchLoaded: false, shown: false, check: false, step: "жду окно" });
+    await save({ kind: msg.kind, name: msg.name, list: tab, tabs: [], main: null, stage: "open", pick: msg.pick || 0, count: null, revealAt: null, publicAt: null, batchAt: null, batchLoaded: false, shown: false, check: false, step: "жду окно" });
     return { ok: true };
   }
   const job = await load();
@@ -62,8 +66,8 @@ async function handle(msg, sender) {
 
   if (tab === job.list) {
     if (msg.t === "poll") {
-      if (job.stage === "printed" && ((await ask("/hometax/saved?name=" + job.name)) || {}).saved) return { stage: "saved", check: job.check };
-      return { stage: job.stage, step: job.step };
+      if (job.stage === "printed" && ((await ask("/hometax/saved?name=" + job.name)) || {}).saved) return { stage: "saved", check: job.check, count: job.count };
+      return { stage: job.stage, step: job.step, count: job.count };
     }
     if (msg.t === "end") {
       await chrome.storage.session.remove("job");
@@ -77,9 +81,11 @@ async function handle(msg, sender) {
     if (msg.what === "privacy") return { ok: job.kind === "tax" };
     if (msg.what !== job.kind || job.main) return {};
     job.main = tab; job.stage = "popup"; job.step = "загружаю…";
+    if (msg.count) job.count = msg.count;
     await save(job);
-    return { ok: true };
+    return { ok: true, pick: job.pick };
   }
+  if (msg.t === "reveal") { job.revealAt = msg.at; job.step = "공개…"; await save(job); return { ok: true }; }
   if (msg.t === "public") { job.publicAt = msg.at; job.step = "공개…"; await save(job); return { ok: true }; }
   if (msg.t === "state") return { public: job.publicAt !== null, shown: job.shown, batchLoaded: job.batchLoaded };
   if (msg.t === "front") {                      // окно позади других Chrome не отрисовывает — вывести вперед
@@ -106,7 +112,12 @@ async function handle(msg, sender) {
       return { stop: true };
     }
     if (tab !== job.main || sender.frameId === 0) return {};
-    if (job.kind === "pay") return job.publicAt === null ? {} : msg.loadedAt < job.publicAt ? { old: true } : { go: true };
+    if (job.kind === "pay") {
+      if (!job.shown && job.revealAt !== null && msg.loadedAt >= job.revealAt) { job.shown = true; await save(job); }
+      if (job.publicAt === null) return {};
+      if (msg.loadedAt >= job.publicAt) return { go: true };
+      return job.count > 1 ? {} : { old: true };       // в окне несколько документов: старый вид — это другой документ
+    }
     if (job.batchAt !== null) {
       if (msg.loadedAt < job.batchAt) return {};
       if (!job.batchLoaded) { job.batchLoaded = true; await save(job); }
