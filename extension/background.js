@@ -34,6 +34,20 @@ async function screenshot(tab, msg) {
   return { ok: !!(r && r.ok) };
 }
 
+// Выполняется в самой странице: confirm() иначе ждет человека. Отвечаем только на вопрос о «일괄출력».
+function acceptBatchQuestion() {
+  if (window.__e9payConfirm) return;
+  window.__e9payConfirm = true;
+  const original = window.confirm;
+  window.confirm = function (text) {
+    if (/소요/.test(text) && /진행하시겠습니까/.test(text)) {
+      document.documentElement.dataset.e9payBatch = "1";
+      return true;
+    }
+    return original.call(window, text);
+  };
+}
+
 async function handle(msg, sender) {
   const tab = sender.tab && sender.tab.id;
   if (msg.t === "folder") return (await ask("/hometax/folder")) || { offline: true };
@@ -72,7 +86,11 @@ async function handle(msg, sender) {
     await chrome.windows.update(sender.tab.windowId, { focused: true }).catch(() => {});
     return { ok: true };
   }
-  if (msg.t === "batch") { job.batchAt = job.batchAt || msg.at; job.step = "일괄출력…"; job.check = job.check || msg.check; await save(job); return { ok: true }; }
+  if (msg.t === "confirm") {                    // «займет 2~3 минуты, продолжить?» — ответить «OK»
+    await chrome.scripting.executeScript({ target: { tabId: tab, frameIds: [0] }, world: "MAIN", func: acceptBatchQuestion });
+    return { ok: true };
+  }
+  if (msg.t === "batch") { job.batchAt = job.batchAt || msg.at; job.step = "готовится…"; job.check = job.check || msg.check; await save(job); return { ok: true }; }
 
   // просмотрщик готов к печати — можно ли уже печатать этот вид?
   if (msg.t === "report") {

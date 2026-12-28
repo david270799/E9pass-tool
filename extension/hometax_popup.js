@@ -53,13 +53,15 @@
     await send({ t: "front" });
     await sleep(500);
     const unchecked = check || forms().some((f) => !f.checked);
-    for (let k = 0; k < 4 && !st.batchLoaded; k++) {   // «일괄출력»: все формы одним документом
+    await send({ t: "confirm" });
+    const accepted = () => document.documentElement.dataset.e9payBatch === "1";
+    for (let k = 0; k < 3 && !accepted() && !st.batchLoaded; k++) {   // «일괄출력»: все формы одним документом
       const b = $("mf_triMatePrint");
       if (!b) return;
       await send({ t: "batch", at: Date.now(), check: unchecked });
-      for (const e of ["mousedown", "mouseup"]) b.dispatchEvent(new MouseEvent(e, { bubbles: true, cancelable: true, view: window }));
       b.click();
-      for (let i = 0; i < 30 && !st.batchLoaded; i++) { await sleep(500); st = (await send({ t: "state" })) || {}; }   // не сработало за 15 с — еще раз
+      // сайт готовит документ до 3 минут; повторяем, только если он вообще не отозвался
+      for (let i = 0; i < 40 && !accepted() && !st.batchLoaded; i++) { await sleep(500); st = (await send({ t: "state" })) || {}; }
     }
   }
 })();

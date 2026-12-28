@@ -12,7 +12,7 @@
 
   let ready = 0, old = 0, asked = false;
   send({ t: "report", loadedAt, early: true });   // новый документ начал грузиться
-  for (let i = 0; i < 360; i++) {               // до 3 минут
+  for (let i = 0; i < 720; i++) {               // до 6 минут: большой документ
     await sleep(500);
     if (!printButton() || !pages()) { ready = 0; continue; }
     if (++ready < 2) continue;                  // страницы посчитаны и кнопка держится

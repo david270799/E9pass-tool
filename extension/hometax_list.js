@@ -76,7 +76,7 @@
   async function one(kind, name, open, show) {
     await send({ t: "start", kind, name });
     open();
-    const limit = { open: 60, popup: kind === "tax" ? 200 : 120, printed: 150 };
+    const limit = { open: 60, popup: kind === "tax" ? 420 : 120, printed: kind === "tax" ? 300 : 150 };
     let stage = "open", since = Date.now(), res = null;
     while (!res) {
       await sleep(600);
