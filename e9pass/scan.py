@@ -30,19 +30,32 @@ MAX_FILL = 0.05              # дорисовывается не больше э
 
 
 def warp_perspective(img: Image.Image, corners: Sequence[Sequence[float]], exact: bool = False,
-                     fill: bool = False) -> Image.Image:
+                     fill: bool = False, trim: bool = False, limit: int = 0) -> Image.Image:
     """Вырезает четырехугольник (tl, tr, br, bl) и выпрямляет его в прямоугольник.
 
     exact — точные пропорции ID-карты (85.6 × 54 мм), если рамка на них похожа: скан не растянут.
-    fill — угол стоит за краем фото: недостающий край дорисовать фоном карты (без fill — белым).
+    fill — угол стоит за краем фото: недостающий край дорисовать (без fill — белым).
+    trim — рамка вышла чуть шире карты: подтянуть картинку к настоящему краю, чтобы стол не попал в скан.
+    limit — длинная сторона скана не больше стольких пикселей.
     """
     pts = np.array(corners, dtype="float32")
     width, height = _target_size(pts, exact)
-    dst = np.array([[0, 0], [width - 1, 0], [width - 1, height - 1], [0, height - 1]], "float32")
-    m = cv2.getPerspectiveTransform(pts, dst)
+    if limit and max(width, height) > limit:
+        k = limit / max(width, height)
+        width, height = round(width * k), round(height * k)
+    m = cv2.getPerspectiveTransform(np.array([[0, 0], [width - 1, 0], [width - 1, height - 1], [0, height - 1]],
+                                             "float32"), pts)
     src = np.array(img.convert("RGB"))
-    out = cv2.warpPerspective(src, m, (width, height), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
-    missing = _missing(src.shape[:2], m, (width, height))
+    shifts = _table_strips(src, m, width, height) if trim else None
+    if shifts is None:
+        out = cv2.warpPerspective(src, m, (width, height), flags=cv2.INTER_CUBIC | cv2.WARP_INVERSE_MAP,
+                                  borderMode=cv2.BORDER_REPLICATE)
+        missing = _missing(src.shape[:2], m, (width, height))
+    else:
+        x, y = _photo_points(m, *_pull_in(width, height, shifts))
+        out = cv2.remap(src, x, y, cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
+        h, w = src.shape[:2]
+        missing = ((x < 0) | (y < 0) | (x > w - 1) | (y > h - 1)).astype(np.uint8)
     if missing.any():
         out = _fill_edge(out, missing) if fill else np.where(missing[..., None] > 0, 255, out).astype(np.uint8)
     result = Image.fromarray(out)
@@ -51,12 +64,121 @@ def warp_perspective(img: Image.Image, corners: Sequence[Sequence[float]], exact
     return result
 
 
-def cut_card(img: Image.Image, corners: Sequence[Sequence[float]]) -> Image.Image:
-    """Карта с фото по рамке, с учетом настроек AUTO."""
+def cut_card(img: Image.Image, corners: Sequence[Sequence[float]], limit: int = 2480) -> Image.Image:
+    """Карта с фото по рамке, с учетом настроек AUTO. Крупнее ширины листа А4 (2480 точек) скан не нужен."""
     if not AUTO["fill"]:                         # без дорисовки рамка не выходит за край фото
         corners = [(min(max(x, 0), img.width - 1), min(max(y, 0), img.height - 1)) for x, y in corners]
-    card = warp_perspective(img, corners, exact=AUTO["exact"], fill=AUTO["fill"])
-    return clean_edges(card) if AUTO["clean"] else card
+    return warp_perspective(img, corners, exact=AUTO["exact"], fill=AUTO["fill"], trim=AUTO["clean"], limit=limit)
+
+
+def _photo_points(m, x, y):
+    """Точки скана → точки фото."""
+    d = m[2, 0] * x + m[2, 1] * y + m[2, 2]
+    return ((m[0, 0] * x + m[0, 1] * y + m[0, 2]) / d).astype(np.float32), \
+           ((m[1, 0] * x + m[1, 1] * y + m[1, 2]) / d).astype(np.float32)
+
+
+def _pull_in(width: int, height: int, shifts):
+    """Сетка скана, у которой край каждой стороны сдвинут внутрь на shifts (верх, право, низ, лево)."""
+    top, right, bottom, left = shifts
+    x, y = np.meshgrid(np.arange(width, dtype=np.float32), np.arange(height, dtype=np.float32))
+    u, v = x / max(width - 1, 1), y / max(height - 1, 1)
+    return (x + left[:, None] * (1 - u) - right[:, None] * u, y + top[None] * (1 - v) - bottom[None] * v)
+
+
+def _table_strips(src, m, width: int, height: int):
+    """Насколько вдоль каждой стороны рамка заходит на стол, в пикселях скана: (верх, право, низ, лево)
+    или None, если рамка точная. Ищем настоящий край карты не дальше 2,2% ее ширины внутрь."""
+    k = max(1.0, max(width, height) / 850)                      # считаем на скане шириной около 850
+    w, h = int(round(width / k)), int(round(height / k))
+    out, deep, inside = 20, 3, round(.022 * max(w, h))
+    grid = np.meshgrid(np.arange(-out, w + out, dtype=np.float32) * k, np.arange(-out, h + out, dtype=np.float32) * k)
+    px, py = _photo_points(m, *grid)
+    small = cv2.resize(src, None, fx=1 / k, fy=1 / k, interpolation=cv2.INTER_AREA) if k > 1.5 else src
+    f = small.shape[1] / src.shape[1]
+    view = cv2.remap(small, px * f, py * f, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+    lab = cv2.cvtColor(cv2.GaussianBlur(view, (0, 0), .8), cv2.COLOR_RGB2LAB).astype(np.float32)
+    seen = ((px >= 0) & (py >= 0) & (px <= src.shape[1] - 1) & (py <= src.shape[0] - 1)).astype(np.float32)
+    shifts, any_found = [], False
+    for turn, length, full in ((0, w, width), (1, h, height), (2, w, width), (3, h, height)):
+        # каждая сторона — как верхняя: строки — глубина, столбцы — вдоль стороны
+        a, ok = np.rot90(lab, turn), np.rot90(seen, turn)
+        found = _strip_of_side(a[:out + inside + 12, out:out + length], ok[:out + inside + 12, out:out + length],
+                               out, inside, deep)
+        if found is None:
+            shifts.append(np.zeros(full, np.float32))
+            continue
+        any_found = True
+        found = np.interp(np.linspace(0, length - 1, full), np.arange(length), found).astype(np.float32) * k
+        shifts.append(found[::-1].copy() if turn in (2, 3) else found)       # после поворота счет идет с другого конца
+    # np.rot90 против часовой: 1 — правая сторона, 2 — нижняя, 3 — левая
+    return shifts if any_found else None
+
+
+def _strip_of_side(lab, seen, out: int, inside: int, deep: int):
+    """Ширина полоски стола вдоль стороны (по столбцам) или None. lab: строка out — сама рамка."""
+    rows, cols = lab.shape[:2]
+    total = np.concatenate([np.zeros((1, cols, 3), np.float32), np.cumsum(lab, axis=0)])
+    lo, hi = out - 10, out + inside                             # где может быть край карты
+    at = np.arange(lo, hi + 1)
+    card = (total[at + deep + 1] - total[at + 1]) / deep          # сразу за краем — карта
+    table = (total[at] - total[at - deep]) / deep               # сразу перед ним — стол
+    step = np.linalg.norm(card - table, axis=2)
+    step = step / (step + 18) * (seen[at - deep] > 0)           # без «потолка»: иначе у резкого края нет вершины
+    step = cv2.blur(step, (9, 1))
+    # путь вдоль стороны: сильная граница без скачков, при равных — ближе к рамке
+    cost = -step + .004 * np.abs(at - out)[:, None]
+    best, back = cost[:, 0].copy(), np.zeros((len(at), cols), np.int8)
+    for c in range(1, cols):
+        near = np.stack([np.r_[np.inf, best[:-1]] + .06, best, np.r_[best[1:], np.inf] + .06])
+        move = near.argmin(axis=0)
+        back[:, c] = move - 1
+        best = near[move, np.arange(len(at))] + cost[:, c]
+    path = np.empty(cols, int)
+    path[-1] = int(best.argmin())
+    for c in range(cols - 1, 0, -1):
+        path[c - 1] = path[c] + back[path[c], c]
+    middle = slice(int(cols * .06), int(cols * .94))            # концы — скругленные углы карты
+    power = step[path, np.arange(cols)]
+    if np.median(power[middle]) < .3:
+        return None
+    edge = _smooth_edge(at[path] - out, power * (seen[np.maximum(at[path] - deep, 0), np.arange(cols)] > 0), middle)
+    if edge is None:
+        return None
+    # полоска между рамкой и краем должна быть похожа на стол, а не на карту
+    lines = np.arange(rows)[:, None]
+    strip = (lines >= out) & (lines < edge[None] + out - .5)
+    if edge[middle].max() < -2:                                 # рамка внутри карты — стола в скане нет
+        return None
+    if strip[:, middle].sum() > cols * .25:
+        row = np.clip(np.rint(edge).astype(int) + out, 0, rows - 10)
+        far = (total[out - 2] - total[out - 12]) / 10
+        own = (total[row + 9, np.arange(cols)] - total[row + 2, np.arange(cols)]) / 7
+        to_table = np.linalg.norm(lab - far[None], axis=2)[:, middle][strip[:, middle]].mean()
+        to_card = np.linalg.norm(lab - own[None], axis=2)[:, middle][strip[:, middle]].mean()
+        if to_table > to_card:
+            return None
+    return np.maximum(edge + 2.0, 0)                            # с запасом 0,2 мм: сам край бывает с темной каймой
+
+
+def _smooth_edge(depth, weight, middle):
+    """Край карты — прямая с небольшим плавным изгибом (объектив): волны и скачки исказили бы текст на скане."""
+    x = np.linspace(-1, 1, len(depth))
+    use = np.zeros(len(depth), bool)
+    use[middle] = True
+    w = weight * use
+    if (w > .25).sum() < use.sum() * .4:
+        return None
+    fit = np.array([0.0, 0.0, np.median(depth[w > .25])])
+    for size in (6, 4, 2.5, 1.5, 1.5):                          # выбросы (тень, рисунок стола) — без веса
+        err = np.abs(depth - np.polyval(fit, x))
+        k = w * (err < size * 2) / (1 + (err / size) ** 2)
+        if (k > .05).sum() < use.sum() * .3:
+            return None
+        bend = np.sqrt(1.5 * k.sum() / len(depth))              # изгиб — только если он ясно виден
+        a = np.vstack([np.vander(x, 3) * np.sqrt(k)[:, None], [[bend * np.sqrt(len(depth)) * .3, 0, 0]]])
+        fit = np.linalg.lstsq(a, np.r_[depth * np.sqrt(k), 0], rcond=None)[0]
+    return np.polyval(fit, x).astype(np.float32)
 
 
 def _target_size(pts: np.ndarray, exact: bool = False):
@@ -71,107 +193,95 @@ def _target_size(pts: np.ndarray, exact: bool = False):
 
 
 def _missing(shape, m, size) -> np.ndarray:
-    """Где на скане нет фотографии (рамка вышла за ее край): маска 0/1."""
+    """Где на скане нет фотографии (рамка вышла за ее край): маска 0/1. m — из скана в фото."""
     h, w = shape
-    inside = cv2.warpPerspective(np.full((h, w), 255, np.uint8), m, size, flags=cv2.INTER_NEAREST)
+    inside = cv2.warpPerspective(np.full((h, w), 255, np.uint8), m, size, flags=cv2.INTER_NEAREST | cv2.WARP_INVERSE_MAP)
     return (inside < 128).astype(np.uint8)
 
 
 def _fill_edge(card: np.ndarray, missing: np.ndarray) -> np.ndarray:
-    """Продолжить фон карты на недостающий край: цвет соседних мест, без рисунка, с зерном как у фото.
-    Букв, цифр и лица здесь не появляется — только гладкий фон."""
-    near = cv2.dilate(missing, np.ones((5, 5), np.uint8))   # самый край фото бывает темным — тоже закрыть
-    color = _background_near(card, near)
-    ring = (cv2.dilate(near, np.ones((25, 25), np.uint8)) > 0) & (near == 0)
-    noise = card.astype(np.float32) - cv2.GaussianBlur(card, (0, 0), 2)
-    grain = min(4.0, float(np.median(np.abs(noise[ring])))) if ring.any() else 0.0
-    color = color + np.random.default_rng(0).normal(0, grain, color.shape)
-    a = np.maximum(cv2.GaussianBlur(near.astype(np.float32), (0, 0), 1.5), missing)[..., None]
-    return np.clip(card * (1 - a) + color * a, 0, 255).astype(np.uint8)
+    """Продолжить карту на недостающий край: цвет — у ближайших точек кромки, узор — ее же отражение.
+    Темные пятна (буквы, фото) не отражаются: новых букв и цифр здесь не появляется."""
+    hole = cv2.dilate(missing, np.ones((5, 5), np.uint8))       # самый край фото бывает темным — тоже закрыть
+    if hole.all():
+        return card
+    img, ok = card.astype(np.float32), 1 - hole.astype(np.float32)
+    scale = max(card.shape[:2]) / 850
 
-
-def _background_near(card: np.ndarray, hole: np.ndarray) -> np.ndarray:
-    """Плавный цвет фона карты в дырке: среднее по видимым местам вокруг, темное (текст) не учитывается."""
-    f = max(1, max(card.shape[:2]) // 400)
-    small = cv2.resize(card, None, fx=1 / f, fy=1 / f, interpolation=cv2.INTER_AREA).astype(np.float32)
-    ok = cv2.resize(hole, (small.shape[1], small.shape[0]), interpolation=cv2.INTER_NEAREST) == 0
-    gray = small.mean(axis=2)
-    local = cv2.dilate(np.where(ok, gray, 0).astype(np.float32), np.ones((61, 61), np.uint8))
-    local = cv2.GaussianBlur(local, (0, 0), 15)
-    weight = (ok & (gray > local * 0.82)).astype(np.float32)
-    out, done = np.zeros_like(small), np.zeros(gray.shape, bool)
-    for sigma in (4, 9, 20, 60):                # ближние места важнее; где рядом пусто — берем шире
-        w = cv2.GaussianBlur(weight, (0, 0), sigma)
-        c = cv2.GaussianBlur(small * weight[..., None], (0, 0), sigma) / np.maximum(w, 1e-6)[..., None]
-        take = ~done & (w > 0.02)
-        out[take], done = c[take], done | take
-    out[~done] = np.median(small[ok], axis=0) if ok.any() else 235
-    out = cv2.GaussianBlur(out, (0, 0), 2)
-    return cv2.resize(out, (card.shape[1], card.shape[0]), interpolation=cv2.INTER_LINEAR)
+    def smooth(sigma):
+        return cv2.GaussianBlur(img * ok[..., None], (0, 0), sigma) / np.maximum(cv2.GaussianBlur(ok, (0, 0), sigma), 1e-3)[..., None]
+    base, wide = smooth(3 * scale), smooth(14 * scale)
+    _d, labels = cv2.distanceTransformWithLabels(hole, cv2.DIST_L2, 5, labelType=cv2.DIST_LABEL_PIXEL)
+    ys, xs = np.nonzero(hole == 0)
+    order = np.zeros(labels.max() + 1, np.int64)
+    order[labels[ys, xs]] = np.arange(len(ys))
+    hy, hx = np.nonzero(hole)
+    near = order[labels[hy, hx]]
+    ny, nx = ys[near], xs[near]                                 # ближайшая настоящая точка
+    depth = np.hypot(hy - ny, hx - nx)
+    # цвет: у самой кромки — точный, дальше — плавнее
+    a = np.minimum(depth / (10 * scale), 1)[:, None]
+    color = base[ny, nx] * (1 - a) + wide[ny, nx] * a
+    # узор: отражение полоски шириной 9 точек, туда и обратно
+    band = max(4.0, 9 * scale)
+    back = band - np.abs(depth % (2 * band) - band)
+    unit = np.maximum(depth, 1e-3)
+    ry = np.clip(np.rint(ny + (ny - hy) / unit * back), 0, card.shape[0] - 1).astype(int)
+    rx = np.clip(np.rint(nx + (nx - hx) / unit * back), 0, card.shape[1] - 1).astype(int)
+    detail = (img[ry, rx] - base[ry, rx]) * ok[ry, rx][:, None]
+    detail[detail.mean(axis=1) < -26] = 0
+    out = card.copy()
+    out[hy, hx] = np.clip(color + np.clip(detail, -22, 22), 0, 255).astype(np.uint8)
+    return out
 
 
 def text_is_cut(img: Image.Image, corners: Sequence[Sequence[float]]) -> bool:
-    """Рамка вышла за край фото, и прямо у этого края есть текст или рисунок: дорисовать его нельзя,
-    нужно новое фото."""
+    """Рамка вышла за край фото, и прямо у этого края есть буквы: дорисовать их нельзя, нужно новое фото."""
     pts = np.array(corners, dtype="float32")
     size = _target_size(pts)
-    m = cv2.getPerspectiveTransform(pts, np.array([[0, 0], [size[0] - 1, 0], [size[0] - 1, size[1] - 1],
-                                                   [0, size[1] - 1]], "float32"))
+    m = cv2.getPerspectiveTransform(np.array([[0, 0], [size[0] - 1, 0], [size[0] - 1, size[1] - 1],
+                                              [0, size[1] - 1]], "float32"), pts)
     src = np.array(img.convert("RGB"))
     missing = _missing(src.shape[:2], m, size)
     if not missing.any():
         return False
-    card = cv2.warpPerspective(src, m, size, flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
-    gray = cv2.GaussianBlur(cv2.cvtColor(card, cv2.COLOR_RGB2GRAY), (3, 3), 0).astype(np.float32)
+    card = cv2.warpPerspective(src, m, size, flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP,
+                               borderMode=cv2.BORDER_REPLICATE)
+    scale = max(size) / 850
+    gray = cv2.GaussianBlur(cv2.cvtColor(card, cv2.COLOR_RGB2GRAY), (0, 0), 1.2 * scale)
+    # штрихи букв темнее всего вокруг себя; полосы и узор карты — нет
+    k = int(17 * scale) | 1
+    strokes = cv2.morphologyEx(gray, cv2.MORPH_BLACKHAT, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k)))
     near = cv2.dilate(missing, np.ones((5, 5), np.uint8))
-    band = max(9, round(max(size) * 0.012)) | 1
+    band = int(11 * scale) | 1
     ring = (cv2.dilate(near, np.ones((band, band), np.uint8)) > 0) & (near == 0)
-    light = _background_near(card, near).mean(axis=2)
-    dark = (ring & (gray < light - 30)).astype(np.uint8)
-    # буква или фото — это пятно, а не отдельные точки шума
+    c = round(.055 * max(size))                                 # в скругленных углах карты виден стол — это не буквы
+    for y in (slice(0, c), slice(-c, None)):
+        for x in (slice(0, c), slice(-c, None)):
+            ring[y, x] = False
+    dark = (ring & (strokes > 41)).astype(np.uint8)
     _n, _lab, stats, _c = cv2.connectedComponentsWithStats(dark, connectivity=8)
-    return bool((stats[1:, cv2.CC_STAT_AREA] >= band * 1.5).any())
-
-
-def clean_edges(card: Image.Image) -> Image.Image:
-    """Рамка чуть шире карты: вдоль края скана осталась тонкая полоска стола. Найти ее и закрыть фоном карты.
-    Полосы шире 2,5% стороны не трогаем — это уже не «чуть-чуть», а рисунок карты или неверная рамка."""
-    arr = np.array(card.convert("RGB"))
-    h, w = arr.shape[:2]
-    lab = cv2.cvtColor(cv2.GaussianBlur(arr, (0, 0), 1), cv2.COLOR_RGB2LAB).astype(np.float32)
-    lab[..., 0] *= 0.8                          # свет на карте неровный — цвет важнее яркости
-    hole = np.zeros((h, w), np.uint8)
-    for side in range(4):                       # каждую сторону — как «верх»
-        view, mask = np.rot90(lab, side), np.rot90(hole, side)
-        depth = max(6, round(min(h, w) * 0.025))
-        inner = cv2.blur(np.median(view[depth + 2:depth * 3], axis=0)[None], (31, 1))[0]
-        far = np.linalg.norm(view[:depth] - inner[None], axis=2) > 20
-        run = np.where(far.all(axis=0), -1, np.argmin(far, axis=0)).astype(np.float32)   # сколько подряд от края
-        known = run >= 0                        # -1: чужой цвет до самой глубины — линия рисунка карты, берем соседей
-        if known.sum() < len(run) * 0.5 or (run[known] > 0).mean() < 0.12:
-            continue
-        run = np.interp(np.arange(len(run)), np.flatnonzero(known), run[known]).astype(np.float32)
-        k = max(9, len(run) // 60) | 1
-        smooth = cv2.erode(cv2.dilate(run[None], np.ones((1, k))), np.ones((1, k)))[0]   # щели в полоске
-        smooth = np.minimum(smooth, cv2.blur(smooth[None], (k, 1))[0] + 2)
-        cut = np.where(smooth > 0.5, np.ceil(smooth) + 2, 0)
-        mask[:depth + 3][np.arange(depth + 3)[:, None] < cut[None]] = 1
-    return Image.fromarray(_fill_edge(arr, hole)) if hole.any() else card
+    return bool((stats[1:, cv2.CC_STAT_AREA] >= 14 * scale * scale).any())
 
 
 def snap_corner(img: np.ndarray, corners: Sequence[Sequence[float]], index: int, radius: float):
     """Магнит: край карты рядом с двумя сторонами этого угла → точное место угла (или None, если края не видно).
 
-    img — серое изображение; radius — насколько далеко искать, в его пикселях.
+    img — card_finder.features(фото); radius — насколько далеко искать, в его пикселях.
     """
+    from .ocr.card_finder import best_line
     pts = np.array(corners, np.float64)
     here, before, after = pts[index], pts[index - 1], pts[(index + 1) % 4]
-    center = pts.mean(axis=0)
-    a = _edge_line(img, before, here, center, radius)
-    b = _edge_line(img, here, after, center, radius)
-    if a is None and b is None:
+    center, step = pts.mean(axis=0), max(.5, radius / 16)
+    sides = []
+    for p, q in ((before, here), (here, after)):
+        if np.linalg.norm(q - p) < 40:
+            return None
+        a, b, power = best_line(img, p, q, center, radius, step, radius, .12)
+        sides.append((a, b) if power > .12 else None)
+    if sides == [None, None]:
         return None
-    p = intersect(*(a or (before, here)), *(b or (here, after)))
+    p = intersect(*(sides[0] or (before, here)), *(sides[1] or (here, after)))
     if p is None or np.linalg.norm(p - here) > radius * 1.5:
         return None
     return float(p[0]), float(p[1])
@@ -185,51 +295,6 @@ def intersect(p1, p2, p3, p4):
         return None
     t = ((p3[0] - p1[0]) * d2[1] - (p3[1] - p1[1]) * d2[0]) / det
     return np.array([p1[0] + t * d1[0], p1[1] + t * d1[1]])
-
-
-def _edge_line(img, p, q, center, radius):
-    """Прямой резкий край вдоль стороны pq в пределах radius от нее → две точки на нем."""
-    h, w = img.shape[:2]
-    d = q - p
-    length = np.linalg.norm(d)
-    if length < 40:
-        return None
-    n = np.array([-d[1], d[0]]) / length
-    if np.dot(center - p, n) < 0:               # n смотрит внутрь карты
-        n = -n
-    ts = np.linspace(0.06, 0.94, 90)
-    offs = np.arange(-radius - 2, radius + 2.5, 0.5)
-    grid = p + ts[:, None, None] * d + offs[None, :, None] * n
-    xs, ys = grid[..., 0].astype(np.float32), grid[..., 1].astype(np.float32)
-    good = ((xs > 1) & (xs < w - 2) & (ys > 1) & (ys < h - 2)).all(axis=1)
-    if good.sum() < 30:
-        return None
-    prof = cv2.remap(img, xs[good], ys[good], cv2.INTER_LINEAR).astype(np.float32)
-    signed = prof[:, 4:] - prof[:, :-4]         # перепад на 2 пикселях
-    grad = np.abs(signed)
-    o = offs[2:-2]
-    score = grad * np.exp(-(o / (radius * 0.9)) ** 2)
-    best, t = score.argmax(axis=1), ts[good]
-    strength = grad[np.arange(len(best)), best]
-    keep = strength > max(10.0, np.median(strength) * 0.5)
-    if keep.sum() < 25:
-        return None
-    x, y, sign = t[keep], o[best[keep]], np.sign(signed[np.arange(len(best)), best])[keep]
-    rng, top, line = np.random.default_rng(0), 0, None
-    for _ in range(120):                        # прямая, с которой согласно больше всего точек
-        i, j = rng.choice(len(x), 2, replace=False)
-        if abs(x[i] - x[j]) < 0.15:
-            continue
-        k = (y[j] - y[i]) / (x[j] - x[i])
-        b = y[i] - k * x[i]
-        # край карты: везде светлее с одной и той же стороны; у рисунка и текста — вперемешку
-        ok = (np.abs(y - (k * x + b)) <= 1.2) & (sign == sign[i])
-        if ok.sum() > top:
-            top, line = ok.sum(), ok
-    if line is None or top < 0.55 * good.sum():
-        return None
-    k, b = np.polyfit(x[line], y[line], 1)
-    return p + b * n, p + d + (k + b) * n
 
 
 def round_corners(card: Image.Image, fill=(255, 255, 255)) -> Image.Image:
@@ -262,7 +327,7 @@ def enhance(arr: np.ndarray, strength: int = 50) -> np.ndarray:
     bg = cv2.GaussianBlur(bg, (0, 0), k / 3)
     bg = cv2.resize(bg, (w, h), interpolation=cv2.INTER_LINEAR).astype(np.float32)
     flat = np.clip(arr.astype(np.float32) / np.maximum(bg, 1) * 242, 0, 255).astype(np.uint8)
-    flat = cv2.fastNlMeansDenoisingColored(flat, None, 3, 3, 5, 15)
+    flat = cv2.fastNlMeansDenoisingColored(flat, None, 3, 3, 5, 9)
     lab = cv2.cvtColor(flat, cv2.COLOR_RGB2LAB)
     l, a, b = cv2.split(lab)
     l = cv2.createCLAHE(clipLimit=1.4, tileGridSize=(8, 8)).apply(l)
@@ -311,14 +376,14 @@ def apply_filter(img: Image.Image, mode: str, strength: int = 50) -> Image.Image
     return Image.fromarray(cv2.addWeighted(out, alpha, arr, 1 - alpha, 0))
 
 
-def a4_page(card: Image.Image, margin_mm: float = 10) -> Image.Image:
+def a4_page(card: Image.Image, margin_mm: float = 10, dpi: int = DPI) -> Image.Image:
     """Лист А4 (книжный): белое поле, карта на всю ширину между полями, по центру, белое поле."""
-    page_w = round(A4_MM[0] / 25.4 * DPI)
-    page_h = round(A4_MM[1] / 25.4 * DPI)
+    page_w = round(A4_MM[0] / 25.4 * dpi)
+    page_h = round(A4_MM[1] / 25.4 * dpi)
     page = Image.new("RGB", (page_w, page_h), "white")
     if card.height > card.width:
         card = card.rotate(90, expand=True)
-    margin = round(margin_mm / 25.4 * DPI)
+    margin = round(margin_mm / 25.4 * dpi)
     target_w = page_w - 2 * margin
     target_h = round(target_w * card.height / card.width)
     resized = card.resize((target_w, target_h), Image.LANCZOS)
@@ -356,6 +421,6 @@ def process_id_photo(src: Path, out_dir: Path, corners: Optional[Sequence] = Non
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     png = out_dir / f"{stem}_scan.png"
-    card.save(png)
+    card.save(png, compress_level=3)
     pdf = save_a4_pdf(card, out_dir / f"{stem}_A4.pdf", margin_mm) if make_pdf else None
     return png, pdf

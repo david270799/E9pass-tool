@@ -3,6 +3,7 @@
 import math
 
 import numpy as np
+from PIL import Image
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer
 from PySide6.QtGui import QBrush, QColor, QIcon, QPainter, QPainterPath, QPen, QPolygonF
 from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QDialog, QGraphicsEllipseItem, QGraphicsItem,
@@ -11,11 +12,13 @@ from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QDialog, QGraphicsEllips
 
 from .. import scan, services
 from ..db import BUILTIN_A4, BUILTIN_BACK, BUILTIN_FRONT
+from ..ocr.card_finder import features
 from ..ocr.ocr_engine import find_card_corners, load_image
 from . import options, theme
-from .widgets import button, frame, hbox, label, pil_to_pixmap, vbox, wrap_label
+from .widgets import SCAN_POOL, button, frame, hbox, label, pil_to_pixmap, run_task, vbox, wrap_label
 
 WORK_SIZE = 1600
+PREVIEW = 640           # ширина карты в предпросмотре
 
 
 STICK = 26        # на сколько пикселей экрана надо потянуть за край фото, чтобы начать дорисовку
@@ -84,7 +87,9 @@ class Loupe(QWidget):
         p.translate(self.SIZE / 2, self.SIZE / 2)
         p.scale(k, k)
         p.translate(-self.at)
-        p.drawPixmap(0, 0, self.view.pix_item.pixmap())
+        r = self.SIZE / 2 / k + 1                # только видимый кусок, а не все фото
+        part = QRectF(self.at.x() - r, self.at.y() - r, 2 * r, 2 * r).intersected(self.view.photo)
+        p.drawPixmap(part, self.view.pix_item.pixmap(), part)
         if not self.view.fill_path.isEmpty():
             p.fillPath(self.view.fill_path, QColor(61, 220, 132, 150))
         pen = QPen(QColor(theme.ACCENT), 2)
@@ -125,10 +130,12 @@ class CropView(QGraphicsView):
         self.handles = []
         self.points = []            # углы рамки (tl, tr, br, bl)
         self.photo = QRectF()
-        self.gray = None
+        self.edges = None
         self.placing = False        # точки расставляет программа, а не мышь
         self.active = None
         self.start = None
+        self.held = False           # точку тянут мышью
+        self.setViewportUpdateMode(QGraphicsView.MinimalViewportUpdate)
         self.loupe_on, self.magnet, self.sides, self.fill = (options.on(k) for k in (
             "scan_loupe", "scan_magnet", "scan_sides", "scan_fill"))
         self.loupe = Loupe(self)
@@ -143,9 +150,10 @@ class CropView(QGraphicsView):
         self.loupe.hide()
         self.active = None
         self.pix_item = QGraphicsPixmapItem(pil_to_pixmap(pil_img))
+        self.pix_item.setCacheMode(QGraphicsItem.DeviceCoordinateCache)     # не масштабировать фото при каждом движении
         scene.addItem(self.pix_item)
         self.photo = QRectF(0, 0, pil_img.width, pil_img.height)
-        self.gray = np.array(pil_img.convert("L"))
+        self.edges = features(np.array(pil_img.convert("RGB")))
         room = max(pil_img.size) * 0.05 if self.fill else 0      # место за краем фото
         scene.setSceneRect(self.photo.adjusted(-room, -room, room, room))
         self.fill_item = QGraphicsPathItem()
@@ -246,6 +254,7 @@ class CropView(QGraphicsView):
     def grabbed(self, index):
         self.active = index
         self.start = (list(self.points), QPointF(self.handles[index].pos()))
+        self.held = True
         self.setFocus()
         if self.loupe_on:
             self.loupe_timer.stop()
@@ -269,8 +278,11 @@ class CropView(QGraphicsView):
 
     def released(self, index, free=False):
         self.loupe.hide()
+        self.held = False
         if self.magnet and not free:
             self.snap([index] if index < 4 else [index - 4, (index - 3) % 4])
+        else:
+            self.changed()
 
     def snap(self, corners, beyond=False):
         """Магнит: точка рядом с краем карты встает точно на него. beyond — и угол за краем фото тоже
@@ -281,7 +293,7 @@ class CropView(QGraphicsView):
             if not beyond and (not self.photo.contains(p) or min(p.x(), p.y(), self.photo.width() - p.x(),
                                                             self.photo.height() - p.y()) < 1):
                 continue                          # угол за краем фото — там карты не видно
-            found = scan.snap_corner(self.gray, self.corners(), i, radius)
+            found = scan.snap_corner(self.edges, self.corners(), i, radius)
             if found:
                 self.points[i] = self._limit(i, QPointF(*found), 0)
         self._place()
@@ -311,6 +323,25 @@ class CropView(QGraphicsView):
             self.fitInView(self.scene().sceneRect(), Qt.KeepAspectRatio)
 
 
+def render_preview(photo, corners, mode, strength, rounded, margin, with_styles, outside, progress=None):
+    """Предпросмотр на уменьшенной копии фото — в фоновом потоке: (картинка, образцы стилей, обрезан ли текст)."""
+    raw = scan.cut_card(photo, corners, limit=PREVIEW)
+    styles = {}
+    if with_styles:
+        small = raw.copy()
+        small.thumbnail((232, 148))
+        styles = {code: scan.apply_filter(small, code, strength) for code, _name, _tip in scan.FILTERS}
+    card = scan.apply_filter(raw, mode, strength)
+    if rounded:
+        card = scan.round_corners(card)
+    if margin is not None:
+        picture = scan.a4_page(card, margin, dpi=54)        # 446 точек на экранные 220 — четко и на крупном масштабе
+    else:
+        card.thumbnail((600, 380))
+        picture = card
+    return picture, styles, outside and scan.text_is_cut(photo, corners)
+
+
 class ScanEditor(QDialog):
     def __init__(self, state, client_id, doc, parent=None):
         super().__init__(parent)
@@ -319,6 +350,7 @@ class ScanEditor(QDialog):
         self.setWindowTitle("Редактор скана")
         self.resize(1300, 880)
         self.rotation = 0
+        self.closed = False
         self.result_path = None
         self.original = load_image(doc.path)
 
@@ -420,8 +452,9 @@ class ScanEditor(QDialog):
             self.preview.setStyleSheet("background:#0E0E0E;border-radius:6px;")
             right.addLayout(hbox(self.preview, None))
         right.addStretch(1)
+        self.apply_b = button("Применить и сохранить", primary=True, on_click=self.apply)
         right.addLayout(hbox(button("Отмена", on_click=self.reject),
-                             button("Применить и сохранить", primary=True, on_click=self.apply)))
+                             self.apply_b))
         right.addWidget(wrap_label("Оригинал не изменяется — создается обработанная копия", dim=True))
         rw = frame("panel")
         rw.setLayout(right)
@@ -432,7 +465,9 @@ class ScanEditor(QDialog):
                             spacing=12, margins=(20, 16, 20, 16)))
         self.timer = QTimer(self)
         self.timer.setSingleShot(True)
-        self.timer.setInterval(250)
+        self.timer.setInterval(60)
+        self.rendering = self.again = False      # предпросмотр считается; за это время что-то изменилось
+        self.saving = False
         self.timer.timeout.connect(self.update_preview)
         start = options.scan_defaults()
         self._choose_style(start["filter"])
@@ -457,7 +492,7 @@ class ScanEditor(QDialog):
     def _load_work_image(self, corners=None, original_coords=False):
         img = self.original.rotate(self.rotation, expand=True) if self.rotation else self.original
         self.scale = min(1.0, WORK_SIZE / max(img.size))
-        self.work = img.resize((round(img.width * self.scale), round(img.height * self.scale))) \
+        self.work = img.resize((round(img.width * self.scale), round(img.height * self.scale)), reducing_gap=2.0) \
             if self.scale < 1 else img
         if corners is not None and original_coords:
             corners = [(x * self.scale, y * self.scale) for x, y in corners]
@@ -466,6 +501,9 @@ class ScanEditor(QDialog):
             pts = find_card_corners(self.work)
             found = pts is not None
             corners = pts.tolist() if found else self._default_corners()
+        k = min(1.0, 1000 / max(self.work.size))
+        self.mini = self.work.resize((round(self.work.width * k), round(self.work.height * k)), Image.BILINEAR) \
+            if k < 1 else self.work
         self.view.set_image(self.work, corners)
         if found and self.view.magnet:
             self.view.snap(range(4), beyond=True)
@@ -499,36 +537,46 @@ class ScanEditor(QDialog):
         return self.filter_group.checkedButton().property("mode")
 
     def _schedule_preview(self):
-        self.timer.start()
+        if not self.timer.isActive():
+            self.timer.start()
 
     def update_preview(self):
-        if not self.view.handles:
+        """Считает в фоне. Пока считается, новые движения не копятся: берется только последнее положение."""
+        if not self.view.handles or self.saving:
             return
-        card = scan.cut_card(self.work, self.view.corners())
-        self._note_fill()
-        small = card.copy()
-        small.thumbnail((232, 148))
-        for b in self.filter_group.buttons():
-            b.setIcon(QIcon(pil_to_pixmap(scan.apply_filter(small, b.property("mode"), self.strength.value()))))
-        card = scan.apply_filter(card, self._filter(), self.strength.value())
-        if self.rounded.isChecked():
-            card = scan.round_corners(card)
-        if self.is_front:
-            page = scan.a4_page(card, self.margin.value())
-            page.thumbnail((220, 311))
-            self.preview.setPixmap(pil_to_pixmap(page))
-        else:
-            card.thumbnail((300, 190))
-            self.preview.setPixmap(pil_to_pixmap(card))
+        if self.rendering:
+            self.again = True
+            return
+        self.rendering, self.again = True, False
+        k = self.mini.width / self.work.width
+        run_task(render_preview, self.mini, [(x * k, y * k) for x, y in self.view.corners()], self._filter(),
+                 self.strength.value(), self.rounded.isChecked(), self.margin.value() if self.is_front else None,
+                 not self.view.held, self.view.outside(), on_done=self._show_preview,
+                 on_fail=lambda _err: self._show_preview(None), pool=SCAN_POOL)
 
-    def _note_fill(self):
-        outside = self.view.outside()
-        cut = outside and scan.text_is_cut(self.work, self.view.corners())
-        self.fill_note.setText("⚠ У края фото обрезан текст или рисунок карты. Дорисовать его нельзя — нужно новое фото."
-                               if cut else "Зеленый край программа дорисует фоном карты.")
+    def _show_preview(self, result):
+        self.rendering = False
+        if self.closed:
+            return
+        if result:
+            picture, styles, cut = result
+            pm = pil_to_pixmap(picture)
+            pm = pm.scaled(self.preview.size() * self.devicePixelRatioF(), Qt.KeepAspectRatio, Qt.SmoothTransformation)
+            pm.setDevicePixelRatio(self.devicePixelRatioF())
+            self.preview.setPixmap(pm)
+            for b in self.filter_group.buttons():
+                if b.property("mode") in styles:
+                    b.setIcon(QIcon(pil_to_pixmap(styles[b.property("mode")])))
+            self._note_fill(self.view.outside(), cut)
+        if self.again:
+            self.update_preview()
+
+    def _note_fill(self, outside, cut):
+        self.fill_note.setText("⚠ У края фото обрезаны буквы. Дорисовать их нельзя — нужно новое фото."
+                               if cut else "Зеленый край программа дорисует узором карты.")
         self.fill_note.setStyleSheet(f"color:{theme.ACCENT if cut else '#3DDC84'};")
         self.fill_note.setVisible(outside)
-        self.bad_b.setVisible(cut and not self.client.bad_photo)
+        self.bad_b.setVisible(outside and cut and not self.client.bad_photo)
 
     def mark_bad(self):
         self.state.db.update_client(self.client_id, bad_photo=1)
@@ -557,6 +605,7 @@ class ScanEditor(QDialog):
         # исправленные ФИО / адрес сохраняются и при «Отмена» — отменяется только обработка скана
         if self.save_profile() and result != QDialog.Accepted:
             self.state.data_changed.emit()
+        self.closed = True
         super().done(result)
 
     def _state(self):
@@ -575,16 +624,42 @@ class ScanEditor(QDialog):
             # скан не трогали (исправили только ФИО / номер / адрес) — новый файл не создаем
             self.accept()
             return
+        if self.saving:
+            return
         corners = [(x / self.scale, y / self.scale) for x, y in self.view.corners()]
-        db = self.state.db
-        if self.is_front:
-            self.result_path = services.make_id_a4(db, self.client_id, self.doc.path, corners, self._filter(),
-                                                   self.strength.value(), self.margin.value(), rotate=self.rotation,
-                                                   manual=True, rounded=self.rounded.isChecked())
-        else:
-            self.result_path = services.save_back_scan(db, self.client_id, self.doc.path, corners, self._filter(),
-                                                       self.strength.value(), rotate=self.rotation,
-                                                       rounded=self.rounded.isChecked())
-        db.update_client(self.client_id, master_pdf="")  # Master-PDF нужно пересобрать
-        services.mark_changed(db, self.client_id)
+        db, cid, path = self.state.db, self.client_id, self.doc.path
+        style = dict(rotate=self.rotation, rounded=self.rounded.isChecked())
+        args = (corners, self._filter(), self.strength.value())
+        front, margin = self.is_front, self.margin.value()
+
+        def save(progress=None):
+            out = services.make_id_a4(db, cid, path, *args, margin, manual=True, **style) if front else \
+                services.save_back_scan(db, cid, path, *args, **style)
+            db.update_client(cid, master_pdf="")            # Master-PDF нужно пересобрать
+            services.mark_changed(db, cid)
+            return out
+        self.saving = True
+        self.apply_b.setText("Сохраняю…")
+        self.setEnabled(False)
+        run_task(save, on_done=self._saved, on_fail=self._not_saved, pool=SCAN_POOL)
+
+    def _saved(self, path):
+        self.saving, self.result_path = False, path
+        self.setEnabled(True)
         self.accept()
+
+    def _not_saved(self, err):
+        self.saving = False
+        self.setEnabled(True)
+        self.apply_b.setText("Применить и сохранить")
+        QMessageBox.warning(self, "Скан не сохранен", err)
+
+    def closeEvent(self, e):
+        if self.saving:                          # дождаться записи файла
+            e.ignore()
+        else:
+            super().closeEvent(e)
+
+    def reject(self):
+        if not self.saving:
+            super().reject()

@@ -419,12 +419,15 @@ class Task(QRunnable):
 # Тяжелые задачи (OCR) — строго по одной, чтобы не перегружать компьютер.
 HEAVY_POOL = QThreadPool()
 HEAVY_POOL.setMaxThreadCount(1)
+# Предпросмотр и сохранение скана: свой поток, чтобы редактор не ждал, пока идет распознавание.
+SCAN_POOL = QThreadPool()
+SCAN_POOL.setMaxThreadCount(1)
 # Ссылки на запущенные задачи: иначе Python удалит объект сигналов раньше,
 # чем окно получит результат.
 _RUNNING = set()
 
 
-def run_task(fn: Callable, *args, on_done=None, on_fail=None, on_progress=None, **kwargs) -> Task:
+def run_task(fn: Callable, *args, on_done=None, on_fail=None, on_progress=None, pool=None, **kwargs) -> Task:
     task = Task(fn, *args, **kwargs)
     task.setAutoDelete(False)
     _RUNNING.add(task)
@@ -437,7 +440,7 @@ def run_task(fn: Callable, *args, on_done=None, on_fail=None, on_progress=None, 
     # отпускаем ссылку последним обработчиком
     task.signals.done.connect(lambda _r: _RUNNING.discard(task))
     task.signals.failed.connect(lambda _e: _RUNNING.discard(task))
-    HEAVY_POOL.start(task)
+    (pool or HEAVY_POOL).start(task)
     return task
 
 

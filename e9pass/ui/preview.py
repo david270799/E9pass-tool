@@ -3,7 +3,7 @@
 from pathlib import Path
 
 from PySide6.QtCore import QRectF, Qt
-from PySide6.QtGui import QImage, QPainter, QPixmap
+from PySide6.QtGui import QBrush, QImage, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QDialog, QGraphicsPixmapItem, QGraphicsScene, QGraphicsView
 
 from .. import pdf_tools
@@ -26,12 +26,17 @@ class ZoomView(QGraphicsView):
         self.item = None
         self.zoom = 1.0
 
-    def set_pixmap(self, pm: QPixmap):
+    def set_pixmap(self, pm: QPixmap, sheet: float = 0, gap: float = 0):
+        """sheet — белый лист вокруг картинки, gap — темное поле вокруг всего (доли ее ширины)."""
         self.scene().clear()
         self.item = QGraphicsPixmapItem(pm)
         self.item.setTransformationMode(Qt.SmoothTransformation)
         self.scene().addItem(self.item)
-        self.scene().setSceneRect(QRectF(pm.rect()))
+        r, a, b = QRectF(pm.rect()), pm.width() * sheet, pm.width() * (sheet + gap)
+        if sheet:
+            paper = self.scene().addRect(r.adjusted(-a, -a, a, a), QPen(Qt.NoPen), QBrush(Qt.white))
+            paper.setZValue(-1)
+        self.scene().setSceneRect(r.adjusted(-b, -b, b, b))
         self.fit()
 
     def set_text(self, text: str):

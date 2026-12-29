@@ -129,7 +129,8 @@ class ScanGallery(QDialog):
         if path:
             img = load_image(path)
             img.thumbnail((2400, 2400))
-            self.view.set_pixmap(pil_to_pixmap(img))
+            # скан — на белом листе с полем, как на печати: видны все края и скругленные углы
+            self.view.set_pixmap(pil_to_pixmap(img), sheet=.08 if scan else 0, gap=.03)
             self.view.fit()
         else:
             self.view.set_text("Фото ID нет")

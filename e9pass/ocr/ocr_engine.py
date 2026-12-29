@@ -173,12 +173,31 @@ def _card_score(pts, shape, beyond: bool = False) -> float:
     return frac * symmetry ** 2 * (1 - abs(ratio - 1.586) / 0.4)
 
 
+SURE = 0.48        # уверенность поиска карты: ниже — смотрим и прежним способом
+
+
 def find_card_corners(img: Image.Image) -> Optional[np.ndarray]:
+    """Углы карты на фото (tl, tr, br, bl) в пикселях исходного изображения или None.
+    Угол может оказаться за краем снимка, если карта в кадр чуть не поместилась."""
+    from . import card_finder
+    rgb = np.array(img.convert("RGB"))
+    quad, sure = card_finder.find(rgb)
+    other = _corners_by_contour(img)
+    if quad is None or sure < SURE:
+        return other
+    # контур точнее, только если его граница со всех сторон явно четче
+    if other is not None and np.linalg.norm(other - quad, axis=1).max() > .015 * max(img.size):
+        clear = card_finder.support(rgb, other)
+        if clear > .6 and clear > card_finder.support(rgb, quad) + .15:
+            return other
+    return quad
+
+
+def _corners_by_contour(img: Image.Image) -> Optional[np.ndarray]:
     """Углы карты на фото (tl, tr, br, bl) в пикселях исходного изображения или None.
 
     Кандидаты: контуры краев, области по насыщенности цвета (светлая карта на цветном
-    столе) и по яркости. Берется кандидат с лучшей оценкой. Угол может оказаться за краем снимка,
-    если карта в кадр чуть не поместилась.
+    столе) и по яркости. Берется кандидат с лучшей оценкой.
     """
     import cv2
 
