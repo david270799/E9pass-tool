@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (QCheckBox, QFileDialog, QFrame, QGridLayout, QLab
 from .. import config, pdf_tools, services
 from ..db import BUILTIN_A4, BUILTIN_BACK, BUILTIN_FRONT
 from . import options, theme
-from .widgets import (BusyBar, DropZone, NoWheelComboBox, StageButton, button, clear_layout, frame, hbox, label, open_path, run_task,
+from .widgets import (BusyBar, DropZone, NoWheelComboBox, StageButton, button, capitals, clear_layout, frame, hbox, label, open_path, run_task,
                       thumbnail, type_tag, vbox, wrap_label)
 
 DOC_EXTENSIONS = {".pdf", ".jpg", ".jpeg", ".png", ".heic", ".bmp", ".tif", ".tiff", ".webp"}
@@ -162,7 +162,8 @@ class ClientPage(QWidget):
 
     def _edited(self) -> bool:
         c = self.client()
-        return any(e.text().strip() != (getattr(c, k) or "") for k, e in self.inputs.items())
+        same = lambda k, a, b: a.upper() == b.upper() if k in ("full_name", "nationality") else a == b
+        return any(not same(k, e.text().strip(), getattr(c, k) or "") for k, e in self.inputs.items())
 
     # ------------------------------------------------------------ отрисовка
 
@@ -271,6 +272,8 @@ class ClientPage(QWidget):
                 e.setStyleSheet("font-family: Consolas, 'JetBrains Mono', monospace;")
             if warn:
                 e.setProperty("warn", True)
+            if key in ("full_name", "nationality"):
+                capitals(e)
             self.inputs[key] = e
             return vbox(label(title, dim=True), e, spacing=4)
 

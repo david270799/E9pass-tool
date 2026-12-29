@@ -4,10 +4,11 @@ import traceback
 from pathlib import Path
 from typing import Callable, Iterable, List, Optional
 
-from PySide6.QtCore import QObject, QPoint, QRect, QRunnable, QSize, Qt, QThreadPool, QUrl, Signal
-from PySide6.QtGui import QDesktopServices, QImage, QPixmap
-from PySide6.QtWidgets import (QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QLayout, QProgressBar,
-                               QPushButton, QSizePolicy, QVBoxLayout, QWidget)
+from PySide6.QtCore import QEvent, QObject, QPoint, QRect, QRunnable, QSize, Qt, QThreadPool, QUrl, Signal
+from PySide6.QtGui import (QDesktopServices, QGuiApplication, QImage, QKeyEvent, QKeySequence, QPixmap,
+                           QValidator)
+from PySide6.QtWidgets import (QApplication, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QLayout, QProgressBar,
+                               QPushButton, QSizePolicy, QStyledItemDelegate, QVBoxLayout, QWidget)
 
 from . import theme
 
@@ -283,6 +284,55 @@ def thumbnail(path, size: int = 120) -> Optional[QPixmap]:
         return pil_to_pixmap(img)
     except Exception:  # noqa: BLE001
         return None
+
+
+class _Capitals(QValidator):
+    """Буквы сразу большие, что бы ни было с Caps Lock. Русские остаются русскими — видно, что раскладка не та."""
+
+    @staticmethod
+    def big(text: str) -> str:
+        return "".join(u if len(u := ch.upper()) == 1 else ch for ch in text)
+
+    def validate(self, text, pos):
+        return QValidator.Acceptable, self.big(text), pos
+
+    def eventFilter(self, edit, e):
+        # буква становится большой еще до ввода: если менять уже введенный текст, перестает работать Ctrl+Z
+        if e.type() == QEvent.KeyPress:
+            if e.matches(QKeySequence.Paste):
+                text = QGuiApplication.clipboard().text()
+                if text and not edit.isReadOnly():
+                    edit.insert(self.big(" ".join(text.split())))
+                    return True
+            elif e.text() != self.big(e.text()):
+                QApplication.sendEvent(edit, QKeyEvent(e.type(), e.key(), e.modifiers(), self.big(e.text()),
+                                                       e.isAutoRepeat(), e.count()))
+                return True
+        return super().eventFilter(edit, e)
+
+    @classmethod
+    def on(cls, edit):
+        check = cls(edit)
+        edit.setValidator(check)
+        edit.installEventFilter(check)
+        return check
+
+
+def capitals(edit):
+    """Поле ФИО или гражданства: только большие буквы (ввод, вставка, отмена Ctrl+Z работают как обычно)."""
+    text = _Capitals.on(edit).big(edit.text())
+    if text != edit.text():
+        edit.setText(text)
+    return edit
+
+
+class CapitalsDelegate(QStyledItemDelegate):
+    """То же для колонки таблицы."""
+
+    def createEditor(self, parent, option, index):
+        editor = super().createEditor(parent, option, index)
+        _Capitals.on(editor)
+        return editor
 
 
 class NoWheelComboBox(QComboBox):

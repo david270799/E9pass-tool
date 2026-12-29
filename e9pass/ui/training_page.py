@@ -10,7 +10,7 @@ from .. import ocr_quality, training
 from ..ocr.ocr_engine import load_image
 from . import theme
 from .region_view import RegionView
-from .widgets import DropZone, button, clear_layout, frame, hbox, label, pil_to_pixmap, run_task, vbox, wrap_label
+from .widgets import DropZone, button, capitals, clear_layout, frame, hbox, label, pil_to_pixmap, run_task, vbox, wrap_label
 
 STATUS_TEXT = {training.NEW: ("ждет OCR", "#8C8C8C"), training.READY: ("проверить", "#F5C518"),
                training.DONE: ("готово", "#3DDC84"), training.SKIP: ("пропущено", "#8C8C8C")}
@@ -258,13 +258,13 @@ class TrainingPage(QWidget):
             return hbox(label(text, dim=True), None, b, spacing=6)
 
         big = "font-size:18px;font-weight:700;padding:6px 10px;"
-        self.f_name = QLineEdit(card.name)
+        self.f_name = capitals(QLineEdit(card.name))
         self.f_name.setPlaceholderText("ФИО латиницей, как на карте")
         self.f_name.setStyleSheet(big)
         self.f_arc = QLineEdit(card.arc)
         self.f_arc.setPlaceholderText("Номер ARC: 900101-5123456")
         self.f_arc.setStyleSheet(big + "font-family:Consolas,monospace;")
-        self.f_country = QLineEdit(card.country)
+        self.f_country = capitals(QLineEdit(card.country))
         self.f_country.setPlaceholderText("Страна (англ.)")
         self.f_address = QLineEdit(card.address)
         self.f_address.setPlaceholderText("Последний адрес (체류지) с оборота")

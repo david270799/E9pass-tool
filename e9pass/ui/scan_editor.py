@@ -15,7 +15,7 @@ from ..db import BUILTIN_A4, BUILTIN_BACK, BUILTIN_FRONT
 from ..ocr.card_finder import features
 from ..ocr.ocr_engine import find_card_corners, load_image
 from . import options, theme
-from .widgets import SCAN_POOL, button, frame, hbox, label, pil_to_pixmap, run_task, vbox, wrap_label
+from .widgets import SCAN_POOL, button, capitals, frame, hbox, label, pil_to_pixmap, run_task, vbox, wrap_label
 
 WORK_SIZE = 1600
 PREVIEW = 640           # ширина карты в предпросмотре
@@ -360,7 +360,7 @@ class ScanEditor(QDialog):
 
         # ФИО и ARC крупно — сверить с картой и сразу исправить ошибку OCR
         self.client = client
-        self.name_edit = QLineEdit(client.full_name)
+        self.name_edit = capitals(QLineEdit(client.full_name))
         self.name_edit.setPlaceholderText("ФИО латиницей, как на карте")
         self.name_edit.setStyleSheet("font-size:22px;font-weight:700;letter-spacing:1px;padding:6px 10px;")
         self.arc_edit = QLineEdit(client.arc_number)
@@ -589,7 +589,7 @@ class ScanEditor(QDialog):
         changes = {}
         if self.is_front:
             name, arc = self.name_edit.text().strip(), self.arc_edit.text().strip()
-            if name and name != self.client.full_name:
+            if name and name != self.client.full_name.upper():
                 changes["full_name"] = name
             if arc and arc != self.client.arc_number:
                 changes["arc_number"] = arc

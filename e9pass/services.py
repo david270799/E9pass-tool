@@ -346,6 +346,8 @@ def set_client_fields(db: Database, client_id: int, **fields):
     before = db.client(client_id)
     if "full_name" in fields:
         fields["full_name"] = normalize_name(fields["full_name"].upper())
+    if fields.get("nationality"):
+        fields["nationality"] = fields["nationality"].strip().upper()
     if fields.get("phone"):
         fields["phone"] = normalize_phone(fields["phone"])
     if fields.get("email"):

@@ -9,7 +9,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QFileDialog, QHeaderView, QMes
 
 from .. import contracts
 from . import theme
-from .widgets import BusyBar, DropZone, button, frame, hbox, label, run_task, vbox, wrap_label
+from .widgets import BusyBar, CapitalsDelegate, DropZone, button, frame, hbox, label, run_task, vbox, wrap_label
 
 # колонка таблицы → поле ContractData (None — только для показа)
 COLUMNS = [("№", None, 44), ("ФИО", "full_name", 300), ("Дата рождения", "birth_date", 120),
@@ -53,6 +53,7 @@ class ContractsPage(QWidget):
         for i, (_, _, w) in enumerate(COLUMNS):
             self.table.setColumnWidth(i, w)
         h.setSectionResizeMode(1, QHeaderView.Stretch)
+        self.table.setItemDelegateForColumn(1, CapitalsDelegate(self.table))     # ФИО — большими буквами
         self.table.itemChanged.connect(self._edited)
         self.empty = label("Здесь появятся данные из договоров.", muted=True)
         self.empty.setAlignment(Qt.AlignCenter)
