@@ -69,17 +69,95 @@ def _quad_from_contour(cnt):
     return None
 
 
-def _card_score(pts, shape) -> float:
+def _quad_beyond_border(cnt, shape):
+    """Карта уходит за край снимка: стороны — по видимой части контура, углы — на пересечении сторон,
+    в том числе за краем. Одной стороны может не быть видно совсем — она вычисляется по пропорциям карты."""
+    import cv2
+
+    from ..scan import intersect
+    h, w = shape[:2]
+    pts = cnt.reshape(-1, 2).astype(np.float32)
+    n = len(pts)
+    if n < 120:
+        return None
+    seen = (pts[:, 0] > 3) & (pts[:, 1] > 3) & (pts[:, 0] < w - 4) & (pts[:, 1] < h - 4)
+    if seen.all() or seen.mean() < 0.5:
+        return None
+    step = np.roll(pts, -9, axis=0) - np.roll(pts, 9, axis=0)      # направление контура в каждой точке
+    angle = np.arctan2(step[:, 1], step[:, 0])
+    main = np.angle(np.exp(4j * angle[seen]).mean()) / 4           # стороны карты перпендикулярны
+    center = pts.mean(axis=0)
+    lines = []
+    for k in range(4):                                             # верх, право, низ, лево — относительно main
+        a = main + k * np.pi / 2
+        normal = np.array([np.sin(a), -np.cos(a)])
+        along = np.abs(np.sin(angle - a)) < 0.3
+        dist = (pts - center) @ normal
+        side = seen & along & (dist > 0)
+        if side.sum() < 25:
+            lines.append(None)
+            continue
+        far = np.percentile(dist[side], 60)
+        side &= np.abs(dist - far) < 0.12 * max(h, w)
+        for _ in range(3):                                         # отбросить текст и тени у края
+            vx, vy, x0, y0 = cv2.fitLine(pts[side], cv2.DIST_HUBER, 0, 0.01, 0.01).ravel()
+            off = np.abs((pts[:, 0] - x0) * vy - (pts[:, 1] - y0) * vx)
+            better = seen & along & (dist > 0) & (off < 3)
+            if better.sum() < 25:
+                break
+            side = better
+        lines.append(((x0, y0), (x0 + vx, y0 + vy)))
+    if lines.count(None) > 1:
+        return None
+    if None in lines:
+        k = lines.index(None)
+        lines[k] = _missing_side(lines[(k + 1) % 4], lines[(k + 2) % 4], lines[(k + 3) % 4], center, w, h)
+        if lines[k] is None:
+            return None
+    quad = [intersect(*lines[k], *lines[(k + 1) % 4]) for k in range(4)]
+    if any(q is None for q in quad):
+        return None
+    quad = np.array(quad, np.float32)
+    size = max(np.linalg.norm(quad[0] - quad[1]), np.linalg.norm(quad[1] - quad[2]))
+    out = np.maximum(np.maximum(-quad, quad - [w, h]), 0).max()
+    area = cv2.contourArea(quad.reshape(-1, 1, 2))
+    if out > 0.09 * size or cv2.contourArea(cnt) < 0.8 * area:
+        return None
+    return quad
+
+
+def _missing_side(after, opposite, before, center, w, h):
+    """Сторона карты, которой нет в кадре: от противоположной — на длину по пропорциям ID-карты.
+    Подходит, только если она и правда у самого края снимка или чуть за ним."""
+    from ..scan import CARD_RATIO, intersect
+    p, q = intersect(*opposite, *after), intersect(*opposite, *before)
+    if p is None or q is None:
+        return None
+    known = np.linalg.norm(p - q)
+    for length in (known * CARD_RATIO, known / CARD_RATIO):
+        ends = []
+        for corner, line in ((p, after), (q, before)):
+            d = np.subtract(line[1], line[0])
+            d = d / np.linalg.norm(d)
+            ends.append(corner + d * length * (1 if np.dot(center - corner, d) > 0 else -1))
+        middle = (ends[0] + ends[1]) / 2
+        beyond = max(-middle[0], middle[0] - w, -middle[1], middle[1] - h)      # минус — еще в кадре
+        if -0.03 * length < beyond < 0.06 * length:
+            return tuple(ends)
+    return None
+
+
+def _card_score(pts, shape, beyond: bool = False) -> float:
     """Оценка кандидата (0 — не карта): крупнее, ближе к пропорции 1.586, не прилип к краям снимка."""
     import cv2
 
     h, w = shape[:2]
     area = cv2.contourArea(pts.reshape(-1, 1, 2))
     frac = area / (h * w)
-    if frac < 0.12 or frac > 0.95:
+    if frac < 0.12 or frac > (1.1 if beyond else 0.95):
         return 0.0
     on_border = sum(1 for x, y in pts if x < 3 or y < 3 or x > w - 4 or y > h - 4)
-    if on_border >= 2:  # это рамка снимка или стол, а не карта
+    if on_border >= 2 and not beyond:  # это рамка снимка или стол, а не карта
         return 0.0
     tl, tr, br, bl = order_corners(pts)
     top, bottom = np.linalg.norm(tr - tl), np.linalg.norm(br - bl)
@@ -99,7 +177,8 @@ def find_card_corners(img: Image.Image) -> Optional[np.ndarray]:
     """Углы карты на фото (tl, tr, br, bl) в пикселях исходного изображения или None.
 
     Кандидаты: контуры краев, области по насыщенности цвета (светлая карта на цветном
-    столе) и по яркости. Берется кандидат с лучшей оценкой.
+    столе) и по яркости. Берется кандидат с лучшей оценкой. Угол может оказаться за краем снимка,
+    если карта в кадр чуть не поместилась.
     """
     import cv2
 
@@ -122,14 +201,15 @@ def find_card_corners(img: Image.Image) -> Optional[np.ndarray]:
 
     best, best_score = None, 0.0
     for mask in masks:
-        contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
         for c in sorted(contours, key=cv2.contourArea, reverse=True)[:3]:
-            pts = _quad_from_contour(c)
-            if pts is None:
-                continue
-            score = _card_score(pts, small.shape)
-            if score > best_score:
-                best, best_score = pts, score
+            for find, beyond in ((_quad_from_contour, False), (_quad_beyond_border, True)):
+                pts = find(c, small.shape) if beyond else find(c)
+                if pts is None:
+                    continue
+                score = _card_score(pts, small.shape, beyond)
+                if score > best_score:
+                    best, best_score = pts, score
     return order_corners(best / scale) if best is not None else None
 
 

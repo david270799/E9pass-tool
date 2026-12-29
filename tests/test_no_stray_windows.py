@@ -37,7 +37,7 @@ ids = [c.id for c in db.clients(p)]
 for cid in ids:
     win.state.open_client.emit(cid); app.processEvents()
     win.show_page("dashboard"); app.processEvents()
-for key in ("intake", "print", "doctypes", "training", "contracts", "dashboard"):
+for key in ("intake", "print", "doctypes", "training", "contracts", "reshoot", "settings", "folders", "dashboard"):
     win.show_page(key); app.processEvents()
 dash = win.pages["dashboard"]                     # кнопки главного экрана
 dash.select_all(); app.processEvents()
@@ -52,6 +52,10 @@ from e9pass.ui.hometax_dialog import SetupDialog
 sd = SetupDialog(win); sd.show(); app.processEvents(); sd.close()
 win.show_client_data(); app.processEvents(); win.client_data.open_client(ids[0]); app.processEvents()
 win.client_data.to_bubble(); app.processEvents(); win.client_data.restore_from_bubble(); app.processEvents()
+page = win.pages["settings"]                      # каждый включатель: выключить и вернуть
+for cb in page.switches.values():
+    cb.click(); app.processEvents(); win.state.open_client.emit(ids[0]); app.processEvents()
+    win.show_page("dashboard"); app.processEvents(); cb.click(); app.processEvents()
 from e9pass.ui.train_dialog import TrainDialog
 from e9pass import training
 d = TrainDialog(training.TrainingStore(), win); d.show(); app.processEvents(); d.close()

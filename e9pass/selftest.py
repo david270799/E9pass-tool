@@ -57,7 +57,7 @@ def run() -> int:
         if len(transfer.read_package(db, pkg, "1234").clients) != 1:
             raise RuntimeError("передача .e9pay не читается")
         log("Передача .e9pay с паролем: ок")
-        _ = scan.FILTER_CLEAN
+        _ = scan.FILTERS
 
         from . import archive
         rar = config.app_dir() / "selftest" / "rar5-solid.rar"

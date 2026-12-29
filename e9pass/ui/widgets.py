@@ -349,6 +349,7 @@ class DropZone(QFrame):
         icon.setStyleSheet(f"background:{theme.ACCENT};color:#121212;border-radius:10px;font-size:20px;font-weight:800;")
         t = label(title)
         t.setStyleSheet("font-weight:700;font-size:15px;")
+        t.setWordWrap(True)                      # в узком окне — в две строки, а не шире окна
         s = label(subtitle, dim=True)
         s.setWordWrap(True)
         lay = hbox(icon, vbox(t, s, spacing=2), spacing=14, margins=(16, 12, 16, 12))

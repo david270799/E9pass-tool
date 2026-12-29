@@ -385,9 +385,12 @@ def _save_scan_settings(client: Client, stem: str, source: Path, corners, filter
 
 
 def make_id_a4(db: Database, client_id: int, front_path: Path, corners=None,
-               filter_mode: str = scan.FILTER_CONTRAST, strength: int = 50, margin_mm: float = 10,
-               rotate: int = 0, manual: bool = False, rounded: bool = True) -> Path:
+               filter_mode: Optional[str] = None, strength: Optional[int] = None, margin_mm: Optional[float] = None,
+               rotate: int = 0, manual: bool = False, rounded: Optional[bool] = None) -> Path:
     client = db.client(client_id)
+    pick = lambda value, key: scan.AUTO[key] if value is None else value     # не задано — как в «Настройках»
+    filter_mode, strength = pick(filter_mode, "filter"), pick(strength, "strength")
+    margin_mm, rounded = pick(margin_mm, "margin"), pick(rounded, "rounded")
     out_dir = client.folder / SCANS
     png, pdf = scan.process_id_photo(Path(front_path), out_dir, corners, filter_mode, strength, margin_mm,
                                      rotate=rotate, rounded=rounded)
@@ -400,7 +403,7 @@ def make_id_a4(db: Database, client_id: int, front_path: Path, corners=None,
 
 
 def save_back_scan(db: Database, client_id: int, back_path: Path, corners=None,
-                   filter_mode: str = scan.FILTER_CONTRAST, strength: int = 50, rotate: int = 0,
+                   filter_mode: str = scan.FILTER_ENHANCE, strength: int = 50, rotate: int = 0,
                    rounded: bool = True) -> Path:
     """Обработанный скан оборота (для ZIP), без листа А4."""
     client = db.client(client_id)
@@ -879,6 +882,8 @@ def delete_client_everything(db: Database, client_id: int):
     if not client:
         return
     folder = client.folder
+    from . import reshoot
+    reshoot.discard(db, client_id)           # старые фото, отложенные до нового скана
     db.delete_client(client_id)
     root = (config.data_dir() / "periods").resolve()
     try:

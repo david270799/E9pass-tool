@@ -1,42 +1,112 @@
-"""Редактор скана: 4 угла (perspective crop), фильтр, предпросмотр листа А4."""
+"""Редактор скана: 4 угла (perspective crop), стиль, предпросмотр листа А4."""
 
-from PySide6.QtCore import QRectF, Qt, QTimer
-from PySide6.QtGui import QBrush, QColor, QPainter, QPen, QPolygonF
+import math
+
+import numpy as np
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer
+from PySide6.QtGui import QBrush, QColor, QIcon, QPainter, QPainterPath, QPen, QPolygonF
 from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QDialog, QGraphicsEllipseItem, QGraphicsItem,
-                               QGraphicsPixmapItem, QGraphicsPolygonItem, QGraphicsScene, QGraphicsView,
-                               QLabel, QLineEdit, QMessageBox, QPushButton, QSlider)
+                               QGraphicsPathItem, QGraphicsPixmapItem, QGraphicsPolygonItem, QGraphicsScene,
+                               QGraphicsView, QLabel, QLineEdit, QMessageBox, QSlider, QToolButton, QWidget)
 
 from .. import scan, services
 from ..db import BUILTIN_A4, BUILTIN_BACK, BUILTIN_FRONT
 from ..ocr.ocr_engine import find_card_corners, load_image
-from . import theme
+from . import options, theme
 from .widgets import button, frame, hbox, label, pil_to_pixmap, vbox, wrap_label
 
 WORK_SIZE = 1600
 
 
-class Handle(QGraphicsEllipseItem):
-    """Точка угла: размер на экране постоянный при любом увеличении."""
+STICK = 26        # на сколько пикселей экрана надо потянуть за край фото, чтобы начать дорисовку
 
-    def __init__(self, on_move, radius=9):
+
+class Handle(QGraphicsEllipseItem):
+    """Точка угла (0–3) или стороны (4–7): размер на экране постоянный при любом увеличении."""
+
+    def __init__(self, view, index):
+        radius = 9 if index < 4 else 7
         super().__init__(-radius, -radius, 2 * radius, 2 * radius)
-        self.on_move = on_move
-        self.setBrush(QBrush(QColor(theme.ACCENT)))
+        self.view, self.index = view, index
+        self.setBrush(QBrush(QColor(theme.ACCENT if index < 4 else "#FFFFFF")))
         self.setPen(QPen(QColor("#121212"), 3))
         self.setFlags(QGraphicsItem.ItemIsMovable | QGraphicsItem.ItemSendsGeometryChanges
                       | QGraphicsItem.ItemIgnoresTransformations)
         self.setCursor(Qt.SizeAllCursor)
-        self.setZValue(10)
+        self.setZValue(10 if index < 4 else 9)
 
     def itemChange(self, change, value):
-        if change == QGraphicsItem.ItemPositionHasChanged:
-            self.on_move()
+        if change == QGraphicsItem.ItemPositionChange and not self.view.placing:
+            return self.view.dragged(self.index, value)
         return super().itemChange(change, value)
+
+    def mousePressEvent(self, e):
+        super().mousePressEvent(e)
+        self.view.grabbed(self.index)
+
+    def mouseReleaseEvent(self, e):
+        super().mouseReleaseEvent(e)
+        self.view.released(self.index, bool(e.modifiers() & Qt.ControlModifier))
+
+
+class Loupe(QWidget):
+    """Лупа рядом с точкой: увеличенное место под ней, рамка и перекрестие."""
+
+    SIZE, POWER = 200, 3.0
+
+    def __init__(self, view):
+        super().__init__(view.viewport())
+        self.view = view
+        self.at = QPointF()
+        self.setFixedSize(self.SIZE, self.SIZE)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self.hide()
+
+    def show_at(self, scene_pos):
+        self.at = scene_pos
+        p, port = self.view.mapFromScene(scene_pos), self.view.viewport().rect()
+        x = p.x() + 34 if p.x() + 34 + self.SIZE < port.width() else p.x() - 34 - self.SIZE
+        y = p.y() - 34 - self.SIZE if p.y() - 34 - self.SIZE > 0 else p.y() + 34
+        self.move(max(0, min(x, port.width() - self.SIZE)), max(0, min(y, port.height() - self.SIZE)))
+        self.show()
+        self.raise_()
+        self.update()
+
+    def paintEvent(self, _e):
+        p = QPainter(self)
+        p.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
+        circle = QPainterPath()
+        circle.addEllipse(QRectF(2, 2, self.SIZE - 4, self.SIZE - 4))
+        p.setClipPath(circle)
+        p.fillRect(self.rect(), QColor("#0E0E0E"))
+        k = max(self.view.transform().m11() * self.POWER, 1.5)
+        p.save()
+        p.translate(self.SIZE / 2, self.SIZE / 2)
+        p.scale(k, k)
+        p.translate(-self.at)
+        p.drawPixmap(0, 0, self.view.pix_item.pixmap())
+        if not self.view.fill_path.isEmpty():
+            p.fillPath(self.view.fill_path, QColor(61, 220, 132, 150))
+        pen = QPen(QColor(theme.ACCENT), 2)
+        pen.setCosmetic(True)
+        p.setPen(pen)
+        p.drawPolygon(self.view.poly.polygon())
+        p.restore()
+        p.setClipping(False)
+        c = self.SIZE / 2
+        p.setPen(QPen(QColor(255, 255, 255, 170), 1))
+        for a, b in ((c - 16, c - 5), (c + 5, c + 16)):
+            p.drawLine(QPointF(a, c), QPointF(b, c))
+            p.drawLine(QPointF(c, a), QPointF(c, b))
+        p.setPen(QPen(QColor(theme.ACCENT), 3))
+        p.drawEllipse(QRectF(2, 2, self.SIZE - 4, self.SIZE - 4))
 
 
 class CropView(QGraphicsView):
-    """Фото с 4 точками. Колесико — увеличить/уменьшить под курсором, перетаскивание фона — сдвиг,
-    двойной щелчок — вписать целиком."""
+    """Фото с 4 точками углов и 4 точками сторон. Колесико — увеличить/уменьшить под курсором,
+    перетаскивание фона — сдвиг, двойной щелчок — вписать целиком, стрелки — сдвинуть выбранную точку.
+
+    За край фото точка сама не уходит. Если потянуть дальше — недостающий край (зеленый) дорисует программа."""
 
     MAX_ZOOM = 12.0
 
@@ -50,27 +120,50 @@ class CropView(QGraphicsView):
         self.setDragMode(QGraphicsView.ScrollHandDrag)
         self.zoom = 1.0
         self.pix_item = None
-        self.poly = None
+        self.poly = self.fill_item = None
+        self.fill_path = QPainterPath()
         self.handles = []
+        self.points = []            # углы рамки (tl, tr, br, bl)
+        self.photo = QRectF()
+        self.gray = None
+        self.placing = False        # точки расставляет программа, а не мышь
+        self.active = None
+        self.start = None
+        self.loupe_on, self.magnet, self.sides, self.fill = (options.on(k) for k in (
+            "scan_loupe", "scan_magnet", "scan_sides", "scan_fill"))
+        self.loupe = Loupe(self)
+        self.loupe_timer = QTimer(self)
+        self.loupe_timer.setSingleShot(True)
+        self.loupe_timer.timeout.connect(self.loupe.hide)
         self.changed = lambda: None
 
     def set_image(self, pil_img, corners):
         scene = self.scene()
         scene.clear()
+        self.loupe.hide()
+        self.active = None
         self.pix_item = QGraphicsPixmapItem(pil_to_pixmap(pil_img))
         scene.addItem(self.pix_item)
-        scene.setSceneRect(QRectF(0, 0, pil_img.width, pil_img.height))
+        self.photo = QRectF(0, 0, pil_img.width, pil_img.height)
+        self.gray = np.array(pil_img.convert("L"))
+        room = max(pil_img.size) * 0.05 if self.fill else 0      # место за краем фото
+        scene.setSceneRect(self.photo.adjusted(-room, -room, room, room))
+        self.fill_item = QGraphicsPathItem()
+        self.fill_item.setPen(QPen(Qt.NoPen))
+        self.fill_item.setBrush(QBrush(QColor(61, 220, 132, 170)))
+        scene.addItem(self.fill_item)
         self.poly = QGraphicsPolygonItem()
         pen = QPen(QColor(theme.ACCENT), 2)
         pen.setCosmetic(True)  # толщина линии не растет при увеличении
         self.poly.setPen(pen)
         self.poly.setBrush(QBrush(QColor(245, 197, 24, 30)))
         scene.addItem(self.poly)
-        self.handles = [Handle(self._moved) for _ in range(4)]
-        for h, (x, y) in zip(self.handles, corners):
+        self.handles = [Handle(self, i) for i in range(8 if self.sides else 4)]
+        for h in self.handles:
             scene.addItem(h)
-            h.setPos(x, y)
-        self._moved()
+        self.points = [QPointF(x, y) for x, y in corners]
+        self.points = [self._limit(i, p, 0) for i, p in enumerate(self.points)]
+        self._place()
         self.fit()
 
     def fit(self):
@@ -95,12 +188,122 @@ class CropView(QGraphicsView):
         self.fit()
 
     def corners(self):
-        return [(h.pos().x(), h.pos().y()) for h in self.handles]
+        return [(p.x(), p.y()) for p in self.points]
 
-    def _moved(self):
-        if self.poly is not None and len(self.handles) == 4:
-            self.poly.setPolygon(QPolygonF([h.pos() for h in self.handles]))
-            self.changed()
+    def outside(self) -> bool:
+        """Рамка вышла за край фото — часть карты будет дорисована."""
+        return not self.fill_path.isEmpty()
+
+    # ------------------------------------------------------------ точки
+
+    def _limit(self, i, p, stick):
+        """За край фото точка не выходит; если потянуть дальше stick — выходит, но не больше 5% стороны карты."""
+        t = self.points
+        room = (0, 0)
+        if self.fill and len(t) == 4:
+            side = lambda a, b: math.hypot(t[a].x() - t[b].x(), t[a].y() - t[b].y())
+            room = (max(side(0, 1), side(3, 2)) * scan.MAX_FILL, max(side(0, 3), side(1, 2)) * scan.MAX_FILL)
+
+        def axis(v, hi, r):
+            over = -v if v < 0 else v - hi if v > hi else 0
+            if not over:
+                return v
+            over = min(over, r) if over * self.transform().m11() > stick else 0
+            return -over if v < 0 else hi + over
+        return QPointF(axis(p.x(), self.photo.width(), room[0]), axis(p.y(), self.photo.height(), room[1]))
+
+    def _middle(self, i):
+        a, b = self.points[i], self.points[(i + 1) % 4]
+        return QPointF((a.x() + b.x()) / 2, (a.y() + b.y()) / 2)
+
+    def _place(self):
+        """Расставить точки и рамку по self.points."""
+        self.placing = True
+        for h in self.handles:
+            h.setPos(self.points[h.index] if h.index < 4 else self._middle(h.index - 4))
+        self.placing = False
+        frame_ = QPolygonF(self.points)
+        self.poly.setPolygon(frame_)
+        path, inside = QPainterPath(), QPainterPath()
+        path.addPolygon(frame_)
+        path.closeSubpath()
+        inside.addRect(self.photo)
+        self.fill_path = path.subtracted(inside) if self.fill else QPainterPath()
+        self.fill_item.setPath(self.fill_path)
+        if self.loupe.isVisible() and self.active is not None:
+            self.loupe.show_at(self.handles[self.active].pos())
+        self.changed()
+
+    def _move_side(self, i, start, delta):
+        """Сторона i (между углами i и i+1) сдвигается сама вдоль соседних сторон — те не поворачиваются."""
+        a, b, before, after = (start[k % 4] for k in (i, i + 1, i + 3, i + 2))
+        xy = lambda q: (q.x(), q.y())
+        a2, b2 = a + delta, b + delta
+        p = scan.intersect(xy(a2), xy(b2), xy(before), xy(a))
+        q = scan.intersect(xy(a2), xy(b2), xy(after), xy(b))
+        return (QPointF(*p) if p is not None else a2), (QPointF(*q) if q is not None else b2)
+
+    def grabbed(self, index):
+        self.active = index
+        self.start = (list(self.points), QPointF(self.handles[index].pos()))
+        self.setFocus()
+        if self.loupe_on:
+            self.loupe_timer.stop()
+            self.loupe.show_at(self.handles[index].pos())
+
+    def dragged(self, index, pos):
+        """Мышь тянет точку в pos → где ей стоять."""
+        if index < 4:
+            self.points[index] = self._limit(index, pos, STICK)
+        elif self.start:
+            i, (start, origin) = index - 4, self.start
+            a, b = start[i], start[(i + 1) % 4]
+            d, length = b - a, math.hypot(b.x() - a.x(), b.y() - a.y()) or 1
+            n = QPointF(-d.y() / length, d.x() / length)      # только поперек стороны
+            move = pos - origin
+            k = move.x() * n.x() + move.y() * n.y()
+            p, q = self._move_side(i, start, QPointF(n.x() * k, n.y() * k))
+            self.points[i], self.points[(i + 1) % 4] = self._limit(i, p, STICK), self._limit(i + 1, q, STICK)
+        self._place()
+        return self.handles[index].pos()
+
+    def released(self, index, free=False):
+        self.loupe.hide()
+        if self.magnet and not free:
+            self.snap([index] if index < 4 else [index - 4, (index - 3) % 4])
+
+    def snap(self, corners, beyond=False):
+        """Магнит: точка рядом с краем карты встает точно на него. beyond — и угол за краем фото тоже
+        (по видимым сторонам); мышью поставленный на край угол магнит наружу не утягивает."""
+        radius = min(max(14 / self.transform().m11(), 5), 30)
+        for i in corners:
+            p = self.points[i]
+            if not beyond and (not self.photo.contains(p) or min(p.x(), p.y(), self.photo.width() - p.x(),
+                                                            self.photo.height() - p.y()) < 1):
+                continue                          # угол за краем фото — там карты не видно
+            found = scan.snap_corner(self.gray, self.corners(), i, radius)
+            if found:
+                self.points[i] = self._limit(i, QPointF(*found), 0)
+        self._place()
+
+    def keyPressEvent(self, e):
+        step = {Qt.Key_Left: (-1, 0), Qt.Key_Right: (1, 0), Qt.Key_Up: (0, -1), Qt.Key_Down: (0, 1)}.get(e.key())
+        if step is None or self.active is None:
+            return super().keyPressEvent(e)
+        k = 10 if e.modifiers() & Qt.ShiftModifier else 1
+        d = QPointF(step[0] * k, step[1] * k)
+        i = self.active
+        if i < 4:
+            self.points[i] = self._limit(i, self.points[i] + d, 0)
+        else:
+            i -= 4
+            p, q = self._move_side(i, list(self.points), d)
+            self.points[i], self.points[(i + 1) % 4] = self._limit(i, p, 0), self._limit(i + 1, q, 0)
+        if self.loupe_on:
+            self.loupe.show_at(self.handles[self.active].pos())
+            self.loupe_timer.start(1200)
+        self._place()
+        e.accept()
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
@@ -148,27 +351,38 @@ class ScanEditor(QDialog):
         auto_b = button("Найти углы автоматически", on_click=self.auto_corners)
         rot_b = button("Повернуть 90°", on_click=self.rotate)
         reset_b = button("Сбросить", on_click=self.reset_corners)
-        left = vbox(label("Потяните желтые точки к углам карты · колесико мыши — увеличить, "
-                          "перетащить фон — сдвинуть, двойной щелчок — целиком", muted=True), self.view,
+        hint = wrap_label("Потяните желтые точки к углам карты" + (", белые — двигают всю сторону" if self.view.sides
+                                                                   else "") +
+                          " · стрелки — на 1 пиксель · колесико — увеличить, двойной щелчок — целиком", muted=True)
+        # рамка вышла за край фото: что будет дорисовано и можно ли
+        self.fill_note = wrap_label("")
+        self.fill_note.hide()
+        self.bad_b = button("Отметить «Плохое фото»", small=True, on_click=self.mark_bad)
+        self.bad_b.hide()
+        left = vbox(hint, self.view, hbox(self.fill_note, self.bad_b, spacing=12),
                     hbox(auto_b, rot_b, reset_b, None), spacing=10)
 
         # фильтр
         self.filter_group = QButtonGroup(self)
-        seg = hbox(spacing=0)
-        for i, (mode, text) in enumerate(((scan.FILTER_ORIGINAL, "Оригинал"), (scan.FILTER_CONTRAST, "Контраст"),
-                                          (scan.FILTER_ENHANCE, "✨ Улучшить"))):
-            b = QPushButton(text)
+        styles = hbox(spacing=5)
+        for i, (mode, text, tip) in enumerate(scan.FILTERS):
+            b = QToolButton()                    # образец — сама карта в этом стиле
+            b.setText(text)
+            b.setToolTip(tip)
             b.setCheckable(True)
-            b.setProperty("chip", True)
             b.setProperty("mode", mode)
-            b.setStyleSheet("border-radius:0;" if i == 1 else
-                            ("border-top-right-radius:0;border-bottom-right-radius:0;" if i == 0 else
-                             "border-top-left-radius:0;border-bottom-left-radius:0;"))
+            b.setToolButtonStyle(Qt.ToolButtonTextUnderIcon)
+            b.setIconSize(QSize(72, 45))
+            b.setFixedSize(81, 74)
+            b.setCursor(Qt.PointingHandCursor)
+            b.setStyleSheet("QToolButton{font-size:12px;font-weight:600;border:1.5px solid rgba(255,255,255,0.16);"
+                            "border-radius:8px;padding:3px 0 2px 0;background:#141414;}"
+                            "QToolButton:hover{border-color:rgba(255,255,255,0.5);}"
+                            f"QToolButton:checked{{border-color:{theme.ACCENT};color:{theme.ACCENT};}}")
             self.filter_group.addButton(b, i)
-            seg.addWidget(b)
-        self.filter_group.button(1).setChecked(True)
-        self.filter_group.button(2).setToolTip("Автоулучшение как в CamScanner: убирает тени и блики, выравнивает "
-                                               "белый, четче текст, цвета карты сохраняются")
+            styles.addWidget(b)
+        styles.addStretch(1)
+        self._choose_style(scan.FILTER_ENHANCE)
         self.filter_group.buttonClicked.connect(lambda _b: self._schedule_preview())
         self.rounded = QCheckBox("Скруглить углы (фон в углах станет белым)")
         self.rounded.setChecked(True)
@@ -190,8 +404,8 @@ class ScanEditor(QDialog):
         self.preview.setFixedSize(220, 311)
         self.preview.setStyleSheet("background:#FFFFFF;border-radius:3px;")
 
-        right = vbox(label("1 · ФИЛЬТР СКАНА", caps=True), seg,
-                     label("Сила фильтра", dim=True), self.strength, self.rounded, spacing=10)
+        right = vbox(label("1 · СТИЛЬ СКАНА", caps=True), styles,
+                     label("Сила", dim=True), self.strength, self.rounded, spacing=10)
         if self.is_front:
             right.addSpacing(10)
             right.addWidget(label("2 · ЛИСТ А4 (ТОЛЬКО ЛИЦО)", caps=True))
@@ -220,14 +434,16 @@ class ScanEditor(QDialog):
         self.timer.setSingleShot(True)
         self.timer.setInterval(250)
         self.timer.timeout.connect(self.update_preview)
+        start = options.scan_defaults()
+        self._choose_style(start["filter"])
+        self.strength.setValue(start["strength"])
+        self.margin.setValue(start["margin"])
+        self.rounded.setChecked(start["rounded"])
         # скан уже сохраняли — открыть с теми же углами, поворотом, фильтром и полями
         saved = services.scan_settings(client, "ID_front" if self.is_front else "ID_back", doc.path)
         if saved:
             self.rotation = int(saved.get("rotate", 0)) % 360
-            mode = saved.get("filter")
-            for b in self.filter_group.buttons():
-                if b.property("mode") == (scan.FILTER_CONTRAST if mode == scan.FILTER_CLEAN else mode):
-                    b.setChecked(True)
+            self._choose_style(saved.get("filter"))
             self.strength.setValue(int(saved.get("strength", 50)))
             self.margin.setValue(int(round(float(saved.get("margin", 10)))))
             self.rounded.setChecked(bool(saved.get("rounded", True)))
@@ -245,10 +461,14 @@ class ScanEditor(QDialog):
             if self.scale < 1 else img
         if corners is not None and original_coords:
             corners = [(x * self.scale, y * self.scale) for x, y in corners]
+        found = False
         if corners is None:
             pts = find_card_corners(self.work)
-            corners = pts.tolist() if pts is not None else self._default_corners()
+            found = pts is not None
+            corners = pts.tolist() if found else self._default_corners()
         self.view.set_image(self.work, corners)
+        if found and self.view.magnet:
+            self.view.snap(range(4), beyond=True)
         self.update_preview()
 
     def _default_corners(self):
@@ -261,7 +481,7 @@ class ScanEditor(QDialog):
         if pts is None:
             QMessageBox.information(self, "Углы", "Карту не удалось найти автоматически — поставьте углы вручную.")
             return
-        self._load_work_image(pts.tolist())
+        self._load_work_image()
 
     def reset_corners(self):
         self._load_work_image(self._default_corners())
@@ -269,6 +489,11 @@ class ScanEditor(QDialog):
     def rotate(self):
         self.rotation = (self.rotation + 90) % 360
         self._load_work_image()
+
+    def _choose_style(self, mode):
+        """Стиль по коду; прежних «Контраст» и «Чистый скан» больше нет — вместо них «Улучшить»."""
+        found = {b.property("mode"): b for b in self.filter_group.buttons()}
+        found.get(mode, found[scan.FILTER_ENHANCE]).setChecked(True)
 
     def _filter(self):
         return self.filter_group.checkedButton().property("mode")
@@ -279,7 +504,12 @@ class ScanEditor(QDialog):
     def update_preview(self):
         if not self.view.handles:
             return
-        card = scan.warp_perspective(self.work, self.view.corners())
+        card = scan.cut_card(self.work, self.view.corners())
+        self._note_fill()
+        small = card.copy()
+        small.thumbnail((232, 148))
+        for b in self.filter_group.buttons():
+            b.setIcon(QIcon(pil_to_pixmap(scan.apply_filter(small, b.property("mode"), self.strength.value()))))
         card = scan.apply_filter(card, self._filter(), self.strength.value())
         if self.rounded.isChecked():
             card = scan.round_corners(card)
@@ -290,6 +520,21 @@ class ScanEditor(QDialog):
         else:
             card.thumbnail((300, 190))
             self.preview.setPixmap(pil_to_pixmap(card))
+
+    def _note_fill(self):
+        outside = self.view.outside()
+        cut = outside and scan.text_is_cut(self.work, self.view.corners())
+        self.fill_note.setText("⚠ У края фото обрезан текст или рисунок карты. Дорисовать его нельзя — нужно новое фото."
+                               if cut else "Зеленый край программа дорисует фоном карты.")
+        self.fill_note.setStyleSheet(f"color:{theme.ACCENT if cut else '#3DDC84'};")
+        self.fill_note.setVisible(outside)
+        self.bad_b.setVisible(cut and not self.client.bad_photo)
+
+    def mark_bad(self):
+        self.state.db.update_client(self.client_id, bad_photo=1)
+        self.client = self.state.db.client(self.client_id)
+        self.bad_b.hide()
+        self.state.data_changed.emit()
 
     def save_profile(self) -> bool:
         """Записывает исправленные ФИО и ARC (лицо) или адрес (оборот). True — если что-то изменилось."""

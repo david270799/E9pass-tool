@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QLabel, QF
 from .. import services
 from ..archive import ARCHIVE_EXTENSIONS
 from ..db import BUILTIN_A4, BUILTIN_BACK, BUILTIN_BANK, BUILTIN_FRONT
-from . import theme
+from . import options, theme
 from .widgets import (MONTHS_RU, STAGE_COLOR, DropZone, FlowLayout, StageButton, button, chip, clear_layout, frame,
                       hbox, label, run_task, stat_tile, vbox, wrap_label)
 
@@ -241,7 +241,7 @@ class DashboardPage(QWidget):
         new_b = button("＋ Новый клиент", on_click=self.new_client)
         new_b.setToolTip("Карточка без архива: потом перетащите в нее фото лица и оборота ID и 통장 — "
                          "программа распознает их как при приемке архива")
-        import_b = button("Импорт реестра", on_click=self.import_registry)
+        self.import_b = import_b = button("Импорт реестра", on_click=self.import_registry)
         import_b.setToolTip("Загрузить Excel реестра обратно: телефоны, e-mail и исправленные адреса — "
                             "программа сама найдет клиентов по ARC или ФИО")
 
@@ -262,8 +262,7 @@ class DashboardPage(QWidget):
         for i, t in enumerate((self.t_clients, self.t_received, self.t_progress, self.t_collected, self.t_done), start=1):
             tiles.addWidget(t, 0, i)
         tiles.setColumnStretch(0, 3)
-        for i in range(1, 6):
-            tiles.setColumnStretch(i, 2)
+        self.tiles = tiles
 
         # полоса прогресса приемки
         self.import_bar = frame("panel")
@@ -330,7 +329,20 @@ class DashboardPage(QWidget):
         self.setLayout(root)
         state.period_changed.connect(lambda _: (self.selected.clear(), self.refresh()))
         state.data_changed.connect(self.refresh)
+        state.options_changed.connect(self.apply_options)
+        self.apply_options()
         self.refresh()
+
+    def apply_options(self):
+        """Что убрано в «Настройках»."""
+        show = options.on("home_tiles")
+        for i, t in enumerate((self.t_clients, self.t_received, self.t_progress, self.t_collected, self.t_done), start=1):
+            t.setVisible(show)
+            self.tiles.setColumnStretch(i, 2 if show else 0)
+        self.tiles.setHorizontalSpacing(14 if show else 0)
+        self.import_b.setVisible(options.on("home_import"))
+        for b in (self.btn_send, self.btn_receive):
+            b.setVisible(options.on("home_transfer"))
 
     # ------------------------------------------------------------ выбор и передача
 
@@ -455,6 +467,7 @@ class DashboardPage(QWidget):
         q = self.search.text().strip().lower()
         if q:
             shown = [c for c in shown if q in c.full_name.lower() or q in c.arc_number]
+        self.state.shown_clients = [c.id for c in shown]
         clear_layout(self.grid)
         names = db.rule_names()
         from .. import sync

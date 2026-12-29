@@ -64,6 +64,7 @@ class AppState(QObject):
     navigate = Signal(str)                 # имя экрана
     archives_dropped = Signal(list)        # новые архивы на приемку
     busy_changed = Signal(str)             # текст статуса фоновой работы ('' — свободно)
+    options_changed = Signal()             # в «Настройках» включили / выключили элемент
     route_changed = Signal()               # маршрут в Chrome забрал документы (сигнал приходит из потока моста)
     sync_requested = Signal(bool)          # «Обновить»: True — вручную (с итогом), False — авто
     sync_status = Signal(str)              # строка состояния синхронизации
@@ -71,6 +72,7 @@ class AppState(QObject):
     def __init__(self, db: Database):
         super().__init__()
         self.db = db
+        self.shown_clients = []            # клиенты на главном экране: порядок и отбор для стрелок в карточке
         # месяц по дате Windows; при смене месяца переключается сам (см. MainWindow)
         self.today_period = current_period()
         self.period = self.today_period

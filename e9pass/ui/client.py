@@ -3,13 +3,13 @@
 from pathlib import Path
 
 from PySide6.QtCore import QSize, Qt
-from PySide6.QtGui import QIcon
+from PySide6.QtGui import QIcon, QKeySequence
 from PySide6.QtWidgets import (QCheckBox, QFileDialog, QFrame, QGridLayout, QLabel, QLineEdit, QMessageBox,
                                QScrollArea, QSizePolicy, QWidget)
 
 from .. import config, pdf_tools, services
 from ..db import BUILTIN_A4, BUILTIN_BACK, BUILTIN_FRONT
-from . import theme
+from . import options, theme
 from .widgets import (BusyBar, DropZone, NoWheelComboBox, StageButton, button, clear_layout, frame, hbox, label, open_path, run_task,
                       thumbnail, type_tag, vbox, wrap_label)
 
@@ -47,13 +47,27 @@ class ClientPage(QWidget):
         self.btn_take.setToolTip("Забрать все файлы из общей папки (Настройки) в этого клиента: они перемещаются, "
                                  "договор проверяется — тот ли это клиент")
         self.btn_master = button("Собрать Master-PDF", primary=True, on_click=self.build_master)
+        self.btn_master.setToolTip("Собрать Master-PDF")
         self.btn_delete = button("Удалить клиента", on_click=self.delete_client)
         self.btn_delete.setStyleSheet(f"QPushButton{{border-color:{theme.ACCENT};color:{theme.ACCENT};}}")
         self.btn_delete.setToolTip("Удалить клиента и все его файлы из программы")
         # кнопки — в строке с «Назад», ФИО — отдельной строкой во всю ширину (длинное не обрезается)
+        # соседний клиент: порядок и отбор — как на главном экране
+        self.order = []
+        self.btn_prev = button("‹", on_click=lambda: self.step(-1))
+        self.btn_next = button("›", on_click=lambda: self.step(1))
+        self.place = label("", muted=True)
+        for b, tip, keys in ((self.btn_prev, "Предыдущий клиент (Alt + ←)", "Alt+Left"),
+                             (self.btn_next, "Следующий клиент (Alt + →)", "Alt+Right")):
+            b.setToolTip(tip + "\nНесохраненные правки сохранятся сами")
+            b.setStyleSheet("QPushButton{font-size:22px;font-weight:700;min-height:38px;max-height:38px;"
+                            "min-width:46px;max-width:46px;padding:0 0 4px 0;}")
+            b.setShortcut(QKeySequence(keys))
         name_row = hbox(self.name, self.badge_host, spacing=14)
         name_row.setStretch(0, 1)
-        header = vbox(hbox(back, self.crumb, None, self.btn_delete, self.btn_report, self.btn_folder, self.btn_take,
+        self.top_row = (back, self.btn_prev, self.place, self.btn_next, self.crumb, self.btn_delete, self.btn_report,
+                        self.btn_folder, self.btn_take, self.btn_undo, self.btn_master)
+        header = vbox(hbox(back, self.btn_prev, self.place, self.btn_next, self.crumb, None, self.btn_delete, self.btn_report, self.btn_folder, self.btn_take,
                            self.btn_undo, self.btn_master, spacing=10), name_row, spacing=6)
 
         # --- профиль
@@ -95,15 +109,60 @@ class ClientPage(QWidget):
         body.addWidget(self.docs_panel, 0, 1)
         body.addWidget(self.queue_panel, 0, 2)
         body.setColumnStretch(1, 1)
+        self.body = body
         self.setLayout(vbox(header, body, spacing=18, margins=(32, 24, 32, 20)))
         state.data_changed.connect(lambda: self.client_id and self.isVisible() and self.refresh())
 
     def client(self):
         return self.state.db.client(self.client_id)
 
-    def open(self, client_id: int):
+    # ------------------------------------------------------------ узкое окно
+
+    def _fit_header(self):
+        """Не помещаются кнопки — короткие подписи (полные — в подсказках)."""
+        long = {self.btn_delete: "Удалить клиента", self.btn_report: "Отчет OCR", self.btn_undo: "↶ Отменить",
+                self.btn_master: "Собрать Master-PDF"}
+        short = {self.btn_delete: "Удалить", self.btn_report: "OCR", self.btn_undo: "↶", self.btn_master: "Master-PDF"}
+        for b, text in long.items():
+            b.setText(text)
+        need = sum(w.sizeHint().width() + 10 for w in self.top_row if w is self.crumb or not w.isHidden())
+        narrow = need > self.width() - 64
+        self.crumb.setVisible(not narrow)
+        if narrow:
+            for b, text in short.items():
+                b.setText(text)
+
+    def minimumSizeHint(self):
+        s = super().minimumSizeHint()
+        return QSize(min(s.width(), max(1060, self.body.minimumSize().width() + 64)), s.height())
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._fit_header()
+
+    def open(self, client_id: int, order=()):
         self.client_id = client_id
+        self.order = list(order) if client_id in order else []
+        if not self.order:                       # открыт не с главного экрана — все клиенты его месяца
+            c = self.client()
+            self.order = [x.id for x in self.state.db.clients(c.batch_period)] if c else []
         self.refresh()
+
+    def step(self, by: int):
+        """Соседний клиент; правки в полях перед этим сохраняются."""
+        if not self.btn_master.isEnabled():      # идет обработка этого клиента
+            return
+        order = self._alive()
+        i = order.index(self.client_id) + by if self.client_id in order else -1
+        if 0 <= i < len(order) and (not self._edited() or self.save_profile()):
+            self.state.open_client.emit(order[i])
+
+    def _alive(self):
+        return [i for i in self.order if self.state.db.client(i)]
+
+    def _edited(self) -> bool:
+        c = self.client()
+        return any(e.text().strip() != (getattr(c, k) or "") for k, e in self.inputs.items())
 
     # ------------------------------------------------------------ отрисовка
 
@@ -118,9 +177,20 @@ class ClientPage(QWidget):
         clear_layout(self.badge_host)
         self.badge_host.addWidget(StageButton(c.stage, self.set_stage))
         self.crumb.setText(f"/ {c.batch_period}")
+        order = self._alive()
+        i = order.index(c.id) if c.id in order else 0
+        arrows = options.on("client_arrows") and len(order) > 1
+        self.place.setText(f"{i + 1} из {len(order)}")
+        for w in (self.btn_prev, self.place, self.btn_next):
+            w.setVisible(arrows)
+        self.btn_prev.setEnabled(i > 0)
+        self.btn_next.setEnabled(i < len(order) - 1)
+        for b, key in ((self.btn_report, "client_report"), (self.btn_take, "client_take"), (self.btn_delete, "client_delete")):
+            b.setVisible(options.on(key))
         self._render_profile(c, docs)
         self._render_docs(c, docs)
         self._render_queue(c)
+        self._fit_header()
 
     def _render_profile(self, c, docs):
         # профиль внутри прокрутки — на невысоком экране поля не налезают друг на друга
@@ -153,6 +223,24 @@ class ClientPage(QWidget):
                     t.setToolTip("Оборот крупно и правка адреса")
                     t.mousePressEvent = lambda _e, doc=d: self.open_back_viewer(doc)
             thumbs.addWidget(t)
+        # готовый скан: нажать — посмотреть крупно (и листать соседних клиентов)
+        from .gallery import front_photo, scan_image
+        photo, scan_png = front_photo(self.state.db, c.id), scan_image(self.state.db, c.id)
+        t = QLabel("скан")
+        t.setObjectName("ScanThumb")
+        t.setFixedSize(110, 70)
+        t.setAlignment(Qt.AlignCenter)
+        t.setStyleSheet(f"border:{'1.5px solid ' + theme.ACCENT if scan_png else '1px dashed rgba(255,255,255,0.3)'};"
+                        "border-radius:8px;color:#8C8C8C;")
+        if scan_png:
+            pm = thumbnail(scan_png, 104)
+            if pm:
+                t.setPixmap(pm)
+        if scan_png or photo:
+            t.setCursor(Qt.PointingHandCursor)
+            t.setToolTip("Готовый скан — посмотреть крупно" if scan_png else "Скана еще нет — сделать")
+            t.mousePressEvent = lambda _e: self.show_scan() if scan_png else self.open_scan_editor(photo)
+        thumbs.addWidget(t)
         thumbs.addStretch(1)
         lay.addLayout(thumbs)
         # отметки — на главном экране карточка клиента станет красной
@@ -162,6 +250,8 @@ class ClientPage(QWidget):
                  "Плохое качество фото ID — на главном экране карточка в красной рамке"),
                 ("not_registered", "flag_unregistered.png", "Не зарег.",
                  "Клиент не зарегистрирован — на главном экране у карточки оранжевый уголок «!»")):
+            if key == "not_registered" and not options.on("client_notreg") and not c.not_registered:
+                continue
             cb = QCheckBox(text)
             cb.setIcon(QIcon(str(config.assets_dir() / icon)))  # контурный значок, как у кнопок (не эмодзи)
             cb.setIconSize(QSize(18, 18))
@@ -207,7 +297,11 @@ class ClientPage(QWidget):
                             hbox(self.inputs["bank_name"], spacing=6),
                             hbox(self.inputs["account_number"], eye, spacing=6),
                             label("Не попадает в Excel-реестр", dim=True), spacing=6, margins=(12, 10, 12, 10)))
-        lay.addWidget(bank)
+        if options.on("client_bank"):
+            lay.addWidget(bank)
+        else:
+            bank.deleteLater()
+            del self.inputs["bank_name"], self.inputs["account_number"]
         if c.warnings:
             lay.addWidget(wrap_label("⚠ " + "; ".join(c.warnings), warn=True))
         lay.addStretch(1)
@@ -260,9 +354,7 @@ class ClientPage(QWidget):
                 done = self._scan_result(docs, d.doc_type)
                 if done is not None:
                     manual = done.detected_by == services.SCAN_MANUAL
-                    scan_status = "✓ скан обработан" if manual else "скан создан автоматически — проверьте"
-                    actions.append(button("Посмотреть скан", small=True,
-                                          on_click=lambda _=False, p=done.path: self.preview(p, "Обработанный скан")))
+                    scan_status = "✓ скан обработан" if manual else "скан сделан автоматически — проверьте"
                     actions.append(button("Изменить скан", small=True,
                                           on_click=lambda _=False, doc=d: self.open_scan_editor(doc)))
                 else:
@@ -298,6 +390,8 @@ class ClientPage(QWidget):
                     st = label(scan_status, warn=not scan_status.startswith("✓"))
                     if scan_status.startswith("✓"):
                         st.setStyleSheet(f"color:{theme.ACCENT};font-weight:700;")
+                    st.setMinimumWidth(10)
+                    st.setToolTip(scan_status)
                     info.addWidget(st)
                 line2 = hbox(info, None, *actions, spacing=8)
             row.setLayout(vbox(hbox(*line1, spacing=10), line2, spacing=6, margins=(10, 6, 10, 8)))
@@ -365,13 +459,17 @@ class ClientPage(QWidget):
                                        f"Клиент с этим номером ARC добавлен меньше года назад:\n\n{where}\n\n"
                                        "Все равно сохранить? (прежнюю запись можно удалить на дашборде)",
                                        QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
-                    return
+                    return False
         services.set_client_fields(self.state.db, self.client_id, **values)
         self.state.data_changed.emit()
         self.state.busy_changed.emit("Сохранено")
+        return True
 
     def set_flag(self, key, on):
         self.state.db.update_client(self.client_id, **{key: int(on)})
+        if key == "bad_photo" and not on:
+            from .. import reshoot
+            reshoot.discard(self.state.db, self.client_id)
         self.state.data_changed.emit()
 
     def set_stage(self, stage):
@@ -470,7 +568,7 @@ class ClientPage(QWidget):
         if not folder or not Path(folder).is_dir():
             if QMessageBox.question(self, "Общая папка", "Общая папка документов не выбрана (или ее больше нет).\n"
                                     "Открыть Настройки, чтобы выбрать?") == QMessageBox.Yes:
-                self.state.navigate.emit("doctypes")
+                self.state.navigate.emit("folders")
             return
         files = services.inbox_files(Path(folder))
         if not files:
@@ -586,13 +684,13 @@ class ClientPage(QWidget):
             self.state.busy_changed.emit("Адрес сохранен")
 
     def open_scan_editor(self, doc):
-        from .scan_editor import ScanEditor
-        dlg = ScanEditor(self.state, self.client_id, doc, self)
-        if dlg.exec():
-            self.state.data_changed.emit()
-            self.state.busy_changed.emit("Скан сохранен")
-            if dlg.result_path:
-                self.preview(dlg.result_path, "Скан сохранен — проверьте результат")
+        from .gallery import edit_scan
+        if edit_scan(self.state, self.client_id, doc, self) and doc.doc_type == BUILTIN_FRONT:
+            self.show_scan()                     # сразу видно, что получилось
+
+    def show_scan(self):
+        from .gallery import ScanGallery
+        ScanGallery(self.state, self._alive() or [self.client_id], self.client_id, "Скан ID-карты", self).exec()
 
 
 def confirm_delete_client(parent, c) -> bool:

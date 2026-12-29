@@ -52,6 +52,7 @@ QPushButton[chip="true"]:checked {{ background: {TEXT}; color: #121212; border-c
 QPushButton[small="true"] {{ min-height: 30px; padding: 0 10px; font-size: 12.5px; }}
 QPushButton#NavButton {{ border: none; border-radius: 10px; text-align: left; padding: 10px 14px; min-height: 44px;
                          color: #D9D9D9; font-weight: 600; }}
+QPushButton#NavButton[more="true"] {{ min-height: 28px; padding: 7px 14px; }}
 QPushButton#NavButton:checked {{ background: {ACCENT}; color: #121212; font-weight: 800; }}
 QPushButton#NavButton:hover:!checked {{ background: rgba(255,255,255,0.06); }}
 

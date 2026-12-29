@@ -82,3 +82,74 @@ def test_editor_reopens_with_saved_scan_and_keeps_file(tmp_path, monkeypatch):
     ed2.apply()
     assert db.documents_of_type(cid, BUILTIN_A4)[0].id != a4.id
     app.processEvents()
+
+
+# ------------------------------------------------------------ обрезка: край, магнит, полоска стола, стили
+
+def table_photo(corners, size=(1100, 800)):
+    """Светлая карта с «текстом» на темном столе; corners могут выходить за край фото."""
+    import cv2
+    card = np.full((540, 856, 3), (214, 224, 218), np.uint8)
+    card[60:100, 60:300] = (40, 45, 60)
+    card[150:420, 60:260] = (150, 130, 120)
+    for y in range(160, 420, 60):
+        card[y:y + 18, 300:640] = (45, 45, 50)
+    m = cv2.getPerspectiveTransform(np.float32([[0, 0], [855, 0], [855, 539], [0, 539]]), np.float32(corners))
+    img = np.full((size[1], size[0], 3), (112, 84, 60), np.uint8)
+    warped = cv2.warpPerspective(card, m, size)
+    mask = cv2.warpPerspective(np.full(card.shape[:2], 255, np.uint8), m, size)
+    img = np.where(mask[..., None] > 127, warped, img)
+    return Image.fromarray(cv2.GaussianBlur(img, (0, 0), 0.8))
+
+
+FULL = [(120, 140), (930, 90), (965, 600), (155, 650)]
+CUT = [(-22, 60), (788, 10), (823, 520), (13, 570)]            # левый край карты не поместился в кадр
+
+
+def test_card_partly_outside_photo_is_found_and_filled():
+    from e9pass.ocr.ocr_engine import find_card_corners
+    img = table_photo(CUT)
+    pts = find_card_corners(img)
+    assert pts is not None and np.linalg.norm(pts - np.float32(CUT), axis=1).max() < 20
+    card = np.array(scan.cut_card(img, CUT))
+    assert abs(card.shape[1] / card.shape[0] - scan.CARD_RATIO) < 0.01                 # не растянута
+    corner = card[4:30, 4:14].reshape(-1, 3).mean(axis=0)
+    assert np.abs(corner - (214, 224, 218)).max() < 14                                 # фон карты, а не черное
+
+
+def test_cut_text_is_reported_instead_of_filled():
+    assert not scan.text_is_cut(table_photo(CUT), CUT) and not scan.text_is_cut(table_photo(FULL), FULL)
+    deep = [(x - 60, y) for x, y in CUT]                       # край фото проходит по тексту
+    assert scan.text_is_cut(table_photo(deep), deep)
+
+
+def test_magnet_moves_corner_to_card_edge():
+    gray = np.array(table_photo(FULL).convert("L"))
+    for i in range(4):
+        pts = [list(p) for p in FULL]
+        pts[i][0] += 8
+        pts[i][1] -= 7
+        assert np.linalg.norm(np.subtract(scan.snap_corner(gray, pts, i, 14), FULL[i])) < 2.5
+    empty = np.full((800, 1100), 120, np.uint8)
+    assert scan.snap_corner(empty, FULL, 0, 14) is None
+
+
+def test_thin_table_strip_is_removed_but_card_is_not_touched():
+    wide = [(FULL[0][0] - 7, FULL[0][1] - 6), (FULL[1][0] + 5, FULL[1][1] - 6), (FULL[2][0] + 6, FULL[2][1] + 5),
+            (FULL[3][0] - 7, FULL[3][1] + 6)]
+    raw = scan.warp_perspective(table_photo(FULL), wide, exact=True)
+    out = np.array(scan.clean_edges(raw)).astype(int)
+    ring = np.ones(out.shape[:2], bool)
+    ring[12:-12, 12:-12] = False
+    brown = lambda a: ((a[..., 0] - a[..., 2]) > 25)[ring].mean()
+    assert brown(np.array(raw).astype(int)) > 0.2 and brown(out) < 0.01
+    h, w = out.shape[:2]
+    assert (np.array(raw)[40:h - 40, 40:w - 40] == out[40:h - 40, 40:w - 40]).all()
+
+
+def test_styles_keep_size_and_old_ones_open_as_enhance():
+    card = scan.warp_perspective(table_photo(FULL), FULL)
+    for mode, _name, _tip in scan.FILTERS:
+        assert scan.apply_filter(card, mode, 50).size == card.size
+    old = np.array(scan.apply_filter(card, "contrast", 50))
+    assert (old == np.array(scan.apply_filter(card, scan.FILTER_ENHANCE, 50))).all()

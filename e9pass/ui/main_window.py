@@ -4,17 +4,19 @@ import sys
 
 from PySide6.QtCore import QEvent, Qt
 from PySide6.QtGui import QIcon, QPainter, QPainterPath, QPixmap
-from PySide6.QtWidgets import QApplication, QButtonGroup, QFrame, QLabel, QMainWindow, QStackedWidget, QWidget
+from PySide6.QtWidgets import QApplication, QButtonGroup, QFrame, QLabel, QMainWindow, QScrollArea, QStackedWidget, QWidget
 
 from .. import config
 from ..db import Database
-from . import theme
+from . import options, theme
 from .client import ClientPage
 from .contracts_page import ContractsPage
 from .dashboard import DashboardPage
 from .doctypes import DocTypesPage
 from .intake import IntakePage
 from .printing import PrintPage
+from .reshoot_page import ReshootPage
+from .settings_page import SettingsPage
 from .training_page import TrainingPage
 from .state import AppState
 from .widgets import FullDropOverlay, button, hbox, label, vbox, wrap_label
@@ -61,9 +63,10 @@ class MainWindow(QMainWindow):
         # карточка клиента открывается с главного экрана — своей вкладки у нее нет
         items = [("dashboard", "1   Импорт и реестр", "1"), ("intake", "      Приемка архивов", "⤓"),
                  ("print", "2   Печать отчетности", "2"),
+                 ("reshoot", "◪   Плохие фото ID", "◪"),
                  ("doctypes", "☰   Типы документов", "☰"), ("training", "◎   Обучение OCR", "◎"),
-                 ("contracts", "▦   Договоры → Excel", "▦")]
-        MORE = ("doctypes", "training", "contracts")  # нужны редко — в раскрывающемся списке «Ещё»
+                 ("contracts", "▦   Договоры → Excel", "▦"), ("settings", "⚙   Настройки", "⚙")]
+        MORE = ("reshoot", "doctypes", "training", "contracts", "settings")  # в раскрывающемся списке «Ещё»
         self.nav_texts = {}
         nav_lay = vbox(spacing=4)
         for key, text, short in items:
@@ -75,6 +78,8 @@ class MainWindow(QMainWindow):
             self.nav.addButton(b)
             self.nav_buttons[key] = b
             nav_lay.addWidget(b)
+            if key in MORE:
+                b.setProperty("more", True)
             if key == "print":
                 line = QFrame()
                 line.setFixedHeight(1)
@@ -87,18 +92,23 @@ class MainWindow(QMainWindow):
         self.more_items = [self.nav_buttons[k] for k in MORE]
         self.busy = wrap_label("", dim=True)
         self.folder_label = wrap_label(f"Офлайн-режим\n{config.data_dir()}", dim=True)
+        # «Настройки» — последней строкой, после кнопок ниже
+        nav_lay.removeWidget(self.nav_buttons["settings"])
         self.data_btn = button("▤   Данные клиентов", on_click=self.show_client_data)
         self.data_btn.setObjectName("NavButton")
+        self.data_btn.setProperty("more", True)
         self.data_btn.setToolTip("Отдельное узкое окно поверх всех окон: ФИО, e-mail, телефон, ID, адрес — "
                                  "нажал на поле, и оно скопировано")
         nav_lay.addWidget(self.data_btn)
         self.more_items.append(self.data_btn)
         self.hometax_btn = button("⊕   Открыть Chrome", on_click=self.open_hometax)
         self.hometax_btn.setObjectName("NavButton")
+        self.hometax_btn.setProperty("more", True)
         self.hometax_btn.setToolTip("Chrome с вкладками KICA, RA, Хомтакс и nhis.or.kr. Если открыт клиент — "
                                     "сразу начнет с него")
         nav_lay.addWidget(self.hometax_btn)
         self.more_items.append(self.hometax_btn)
+        nav_lay.addWidget(self.nav_buttons["settings"])
         self.client_data = None
         self.ext_btn = button("🧩  Расширение Chrome", flat=True, on_click=self.show_extension)
         self.ext_btn.setStyleSheet(f"QPushButton{{color:{theme.MUTED};text-align:left;}}"
@@ -107,7 +117,15 @@ class MainWindow(QMainWindow):
         self.collapse_btn.setStyleSheet(f"QPushButton{{color:{theme.DIM};text-align:left;}}"
                                         f"QPushButton:hover{{color:{theme.ACCENT};}}")
         self.side, self.brand_w = side, brand_w
-        self.side_lay = vbox(hbox(logo, brand_w, None, spacing=10, margins=(6, 0, 0, 18)), nav_lay, None,
+        # на невысоком экране меню прокручивается, а не растягивает окно
+        nav_host = QWidget()
+        nav_lay.addStretch(1)
+        nav_host.setLayout(nav_lay)
+        self.nav_scroll = QScrollArea()
+        self.nav_scroll.setWidgetResizable(True)
+        self.nav_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.nav_scroll.setWidget(nav_host)
+        self.side_lay = vbox(hbox(logo, brand_w, None, spacing=10, margins=(6, 0, 0, 18)), self.nav_scroll,
                              self.busy, self.folder_label, self.ext_btn, self.collapse_btn, spacing=6,
                              margins=(16, 22, 16, 16))
         side.setLayout(self.side_lay)
@@ -121,6 +139,8 @@ class MainWindow(QMainWindow):
             "print": PrintPage(self.state),
             "training": TrainingPage(self.state),
             "contracts": ContractsPage(self.state),
+            "reshoot": ReshootPage(self.state),
+            "settings": SettingsPage(self.state),
         }
         self.pages["intake"] = IntakePage(self.state, on_status=self.pages["dashboard"].set_import_status)
         for p in self.pages.values():
@@ -145,6 +165,10 @@ class MainWindow(QMainWindow):
         self.calendar_timer.start(60_000)
         self.set_sidebar_collapsed(self.settings.value("sidebar_collapsed", False, type=bool))
         self.set_more_open(self.settings.value("more_open", False, type=bool))
+        self.state.options_changed.connect(self.apply_options)
+        self.apply_options()
+        self.state.data_changed.connect(self.count_reshoot)
+        self.count_reshoot()
         # синхронизация с другими компьютерами: при запуске, по кнопке «Обновить» и каждые 30 минут
         self.syncing = False
         self.state.sync_requested.connect(self.run_sync)
@@ -168,7 +192,7 @@ class MainWindow(QMainWindow):
         if not folder:
             if QMessageBox.question(self, "Синхронизация", "Общая папка для синхронизации не выбрана.\n"
                                     "Открыть Настройки?") == QMessageBox.Yes:
-                self.show_page("doctypes")
+                self.open_folders()
             return
         self.syncing = True
         self.state.sync_status.emit("⟳ синхронизация…")
@@ -191,6 +215,30 @@ class MainWindow(QMainWindow):
 
         run_task(sync.synchronize, self.state.db, Path(folder), on_done=done, on_fail=failed,
                  on_progress=self.state.busy_changed.emit)
+
+    def open_folders(self):
+        self.pages["settings"].open_tab("folders")
+        self.show_page("settings")
+
+    # что можно убрать из меню (Настройки → Что показывать)
+    def _menu_options(self):
+        return {self.nav_buttons["intake"]: "menu_intake", self.nav_buttons["print"]: "menu_print",
+                self.nav_buttons["reshoot"]: "menu_reshoot", self.nav_buttons["training"]: "menu_training",
+                self.nav_buttons["contracts"]: "menu_contracts", self.data_btn: "menu_data",
+                self.hometax_btn: "menu_chrome", self.ext_btn: "menu_extension"}
+
+    def apply_options(self):
+        options.apply_to_scan()
+        for b, key in self._menu_options().items():
+            b.setVisible(options.on(key) and (self.more_open or b not in self.more_items))
+
+    def count_reshoot(self):
+        """«Плохие фото ID · 6» — сколько клиентов ждут."""
+        n = sum(1 for c in self.state.db.all_clients() if c.bad_photo)
+        text = "◪   Плохие фото ID" + (f" · {n}" if n else "")
+        self.nav_texts["reshoot"] = (text, "◪")
+        b = self.nav_buttons["reshoot"]
+        b.setToolTip(text.strip()) if self.sidebar_collapsed else b.setText(text)
 
     def closeEvent(self, e):
         if self.client_data is not None:  # окно данных и значок закрываются вместе с программой
@@ -258,6 +306,10 @@ class MainWindow(QMainWindow):
             from .. import contracts
             return ("Отпустите, чтобы прочитать договоры",
                     lambda f: f.suffix.lower() in contracts.CONTRACT_EXTENSIONS, self.pages["contracts"].add_files)
+        if key == "reshoot":
+            from ..ocr.ocr_engine import IMAGE_EXTENSIONS
+            return ("Отпустите, чтобы разложить новые фото по клиентам",
+                    lambda f: f.suffix.lower() in IMAGE_EXTENSIONS, self.pages["reshoot"].add_files)
         if key == "training":
             from .. import training
             return ("Отпустите, чтобы добавить фото карт в учебную базу",
@@ -296,14 +348,17 @@ class MainWindow(QMainWindow):
         self.settings.setValue("more_open", opened)
         for b in self.more_items:
             b.setVisible(opened)
+        self.apply_options()
         collapsed = getattr(self, "sidebar_collapsed", False)
         self.more_btn.setText(("▾" if opened else "▸") if collapsed else
                               ("▾   Ещё" if opened else "▸   Ещё"))
-        self.more_btn.setToolTip("Типы документов, Обучение OCR, Договоры → Excel, Данные клиентов")
+        self.more_btn.setToolTip("Плохие фото ID, Типы документов, Договоры → Excel, Данные клиентов, Настройки")
         self.more_btn.setStyleSheet(f"QPushButton#NavButton{{color:{theme.MUTED};"
                                     + ("text-align:center;padding:10px 0;}" if collapsed else "}"))
 
     def show_page(self, key: str):
+        if key == "folders":
+            return self.open_folders()
         if key == "client" and not self.pages["client"].client_id:
             first = self.state.db.clients(self.state.period)
             if not first:
@@ -312,12 +367,12 @@ class MainWindow(QMainWindow):
                 return
             self.pages["client"].open(first[0].id)
         page = self.pages[key]
-        if hasattr(page, "refresh") and key in ("client", "print", "doctypes", "dashboard", "training"):
+        if hasattr(page, "refresh") and key in ("client", "print", "doctypes", "dashboard", "training", "reshoot"):
             page.refresh()
         self.stack.setCurrentWidget(page)
         # карточка клиента — часть главного экрана: подсвечен «Импорт и реестр»
         self.nav_buttons.get(key, self.nav_buttons["dashboard"]).setChecked(True)
-        if key in ("doctypes", "training", "contracts") and not self.more_open:
+        if key in ("reshoot", "doctypes", "training", "contracts", "settings") and not self.more_open:
             self.set_more_open(True)
 
     def _current_key(self):
@@ -332,7 +387,10 @@ class MainWindow(QMainWindow):
 
     def open_client(self, client_id: int):
         self.last_client = client_id
-        self.pages["client"].open(client_id)
+        page = self.pages["client"]
+        # стрелки ходят по списку, из которого клиента открыли: он не меняется, пока карточка открыта
+        keep = self._current_key() == "client" and client_id in page.order
+        page.open(client_id, page.order if keep else self.state.shown_clients)
         self.show_page("client")
 
 
