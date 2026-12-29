@@ -6,7 +6,7 @@ from PySide6.QtCore import QSize, Qt, QTimer
 from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QGridLayout, QLineEdit, QListWidget, QListWidgetItem,
                                QMessageBox, QPushButton, QWidget)
 
-from .. import training
+from .. import ocr_quality, training
 from ..ocr.ocr_engine import load_image
 from . import theme
 from .region_view import RegionView
@@ -15,7 +15,11 @@ from .widgets import DropZone, button, clear_layout, frame, hbox, label, pil_to_
 STATUS_TEXT = {training.NEW: ("ждет OCR", "#8C8C8C"), training.READY: ("проверить", "#F5C518"),
                training.DONE: ("готово", "#3DDC84"), training.SKIP: ("пропущено", "#8C8C8C")}
 SIDE_TEXT = {training.FRONT: "лицо", training.BACK: "оборот", training.OTHER: "не карта", "": "?"}
-FILTERS = [("Все", None), ("Проверить", training.READY), ("Готово", training.DONE), ("Пропуск", training.SKIP)]
+DOUBT, MISTAKE = "doubt", "mistake"      # проверенные карты, на которые стоит взглянуть еще раз
+FILTERS = [("Все", None), ("Проверить", training.READY), ("Готово", training.DONE), ("Пропуск", training.SKIP),
+           ("Сомнительные", DOUBT), ("Ошибки OCR", MISTAKE)]
+FILTER_TIPS = {DOUBT: "Проверенные карты, где в «правильном» ответе, возможно, ошибка: она портит обучение",
+               MISTAKE: "Карты, которые OCR прочитал неверно в последней проверке точности"}
 
 
 class TrainingPage(QWidget):
@@ -37,6 +41,8 @@ class TrainingPage(QWidget):
         clients_b.setToolTip("Фото лица и оборота клиентов с уже проверенными ФИО, номером и адресом")
         self.train_b = button("Обучить модель…", on_click=self.train)
         self.train_b.setToolTip("Дообучить модели распознавания на проверенных картах (офлайн)")
+        self.quality_b = button("Проверить точность…", on_click=self.check_quality)
+        self.quality_b.setToolTip("Прочитать проверенные карты заново и посчитать, сколько полей верно; список ошибок")
         intro = wrap_label(
             "Перетащите сюда фото ID-карт (лицо и оборот вперемешку). Программа прочитает каждую — сверьте с фото, "
             "исправьте ошибки и нажмите «Верно ✓» (Enter). Клиенты не создаются: это учебная база, она хранится "
@@ -47,22 +53,25 @@ class TrainingPage(QWidget):
                         training.IMAGE_EXTENSIONS, "Фото (*.jpg *.jpeg *.png *.heic *.webp *.bmp)", compact=True)
         drop.files_dropped.connect(self.add_files)
         self.filter_group = QButtonGroup(self)
-        chips = hbox(spacing=6)
+        chips, chips2 = hbox(spacing=6), hbox(spacing=6)
         for i, (text, value) in enumerate(FILTERS):
             b = QPushButton(text)
             b.setCheckable(True)
             b.setProperty("chip", True)
             b.setProperty("value", value)
             b.setStyleSheet("padding:0 10px;min-width:0;")
+            b.setToolTip(FILTER_TIPS.get(value, ""))
             self.filter_group.addButton(b, i)
-            chips.addWidget(b)
+            (chips2 if value in FILTER_TIPS else chips).addWidget(b)
         chips.addStretch(1)
+        chips2.addStretch(1)
+        self.why = {}                            # карта: почему она в этом списке
         self.filter_group.button(0).setChecked(True)
         self.filter_group.buttonClicked.connect(self._filter_changed)
         self.list = QListWidget()
         self.list.setStyleSheet("QListWidget::item{padding:0;}")
         self.list.currentRowChanged.connect(self._row_changed)
-        left = vbox(drop, chips, self.list, spacing=10)
+        left = vbox(drop, vbox(chips, chips2, spacing=6), self.list, spacing=10)
         lw = QWidget()
         lw.setLayout(left)
         lw.setFixedWidth(330)
@@ -77,7 +86,7 @@ class TrainingPage(QWidget):
         body.addWidget(self.panel, 0, 1)
         body.setColumnStretch(1, 1)
         self.stats.setWordWrap(True)
-        head = hbox(vbox(title, self.stats, spacing=2), clients_b, add_b, self.train_b, spacing=12)
+        head = hbox(vbox(title, self.stats, spacing=2), clients_b, add_b, self.quality_b, self.train_b, spacing=12)
         head.setStretch(0, 1)  # счетчики во всю ширину, переносятся только при узком окне
         self.setLayout(vbox(head, intro, body,
                             spacing=12, margins=(32, 24, 32, 20)))
@@ -94,6 +103,11 @@ class TrainingPage(QWidget):
             self._select_next()
 
     def _cards(self):
+        if self.filter in (DOUBT, MISTAKE):
+            self.why = ocr_quality.doubtful(self.store) if self.filter == DOUBT else \
+                ocr_quality.mistakes(ocr_quality.load_last(self.store))
+            return [c for c in self.store.cards(training.DONE) if c.id in self.why]
+        self.why = {}
         return self.store.cards(self.filter)
 
     def refresh_list(self):
@@ -106,7 +120,10 @@ class TrainingPage(QWidget):
             text, color = STATUS_TEXT.get(c.status, (c.status, "#8C8C8C"))
             title = c.name if c.side == training.FRONT and c.name else (
                 c.address[:28] if c.side == training.BACK and c.address else c.original_name)
+            if c.id in self.why:
+                text = self.why[c.id][0]
             it = QListWidgetItem(f"{SIDE_TEXT.get(c.side, '?')} · {title}\n{text}")
+            it.setToolTip("\n".join(self.why.get(c.id, [])))
             it.setForeground(Qt.white if c.status == training.READY else Qt.gray)
             it.setData(Qt.UserRole, c.id)
             it.setSizeHint(QSize(0, 46))
@@ -137,7 +154,7 @@ class TrainingPage(QWidget):
 
     def _select_next(self):
         """Следующая карта, которую нужно проверить."""
-        nxt = next((c for c in self.store.cards(training.READY)), None)
+        nxt = None if self.filter in (DOUBT, MISTAKE) else next((c for c in self.store.cards(training.READY)), None)
         if nxt is None and self.filter:
             nxt = next(iter(self._cards()), None)
         self.show_card(nxt)
@@ -270,6 +287,8 @@ class TrainingPage(QWidget):
         self.panel_lay.addLayout(seg)
         self.panel_lay.addWidget(self.front_box)
         self.panel_lay.addWidget(self.back_box)
+        if card.id in self.why:
+            self.panel_lay.addWidget(wrap_label("⚠ " + "; ".join(self.why[card.id]), warn=True))
         if ocr_note:
             note = wrap_label(ocr_note, dim=True)
             self.panel_lay.addWidget(note)
@@ -280,10 +299,10 @@ class TrainingPage(QWidget):
         self.boxes_cb.toggled.connect(self._toggle_boxes)
         view.boxes_toggled = lambda on: (self.boxes_cb.blockSignals(True), self.boxes_cb.setChecked(on),
                                          self.boxes_cb.blockSignals(False), setattr(self, "show_boxes", on))
-        self.panel_lay.addLayout(hbox(
-            self.boxes_cb,
-            label("колесико мыши — увеличить / уменьшить под курсором · перетащить — сдвинуть · "
-                  "двойной щелчок — целиком", dim=True), None, rot_b, spacing=12))
+        hint = label("колесико мыши — увеличить / уменьшить под курсором · перетащить — сдвинуть · "
+                     "двойной щелчок — целиком", dim=True)
+        hint.setMinimumWidth(10)                 # подсказка не раздвигает окно
+        self.panel_lay.addLayout(hbox(self.boxes_cb, hint, None, rot_b, spacing=12))
         ok_b = button("Верно ✓  (Enter)", primary=True, on_click=self.confirm)
         skip_b = button("Пропустить", on_click=self.skip)
         del_b = button("Удалить", on_click=self.delete)
@@ -372,10 +391,32 @@ class TrainingPage(QWidget):
             self._advance()
 
     def _advance(self):
+        # в списках «Сомнительные» и «Ошибки OCR» — следующая карта этого же списка
+        after = None
+        if self.filter in (DOUBT, MISTAKE) and self.current:
+            ids = list(self.why)
+            here = [c.id for c in self.store.cards(training.DONE) if c.id in ids or c.id == self.current.id]
+            i = here.index(self.current.id) if self.current.id in here else -1
+            after = here[i + 1] if 0 <= i < len(here) - 1 else None
         self.current = None
-        self._select_next()
+        if after:
+            self.show_card(self.store.card(after))
+            self.refresh_list()
+        else:
+            self._select_next()
+
+    def check_quality(self):
+        from .quality_dialog import QualityDialog
+        self.save_draft()
+        dlg = QualityDialog(self.store, self)
+        dlg.exec()
+        if dlg.show_mistakes:
+            self.filter_group.button([v for _t, v in FILTERS].index(MISTAKE)).click()
 
     def train(self):
         from .train_dialog import TrainDialog
         self.save_draft()
-        TrainDialog(self.store, self).exec()
+        dlg = TrainDialog(self.store, self)
+        dlg.exec()
+        if dlg.show_doubts:
+            self.filter_group.button([v for _t, v in FILTERS].index(DOUBT)).click()

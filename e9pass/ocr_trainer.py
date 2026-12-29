@@ -5,8 +5,9 @@
   1) из проверенных карт вырезаются строки (training.build_dataset);
   2) готовая модель дообучается на них: основа модели заморожена, учатся верхние слои (CTC) —
      так быстро даже на обычном процессоре и без риска «сломать» модель на малом наборе;
-  3) новая модель проверяется на отложенных картах (каждая пятая) против текущей;
-  4) подключается, только если стала точнее; прежнюю можно вернуть.
+  3) новая модель проверяется на отложенных картах (каждая пятая) против текущей: по отдельным строкам
+     и на чтении карт целиком — так, как программа читает их при приемке;
+  4) подключается, только если стала точнее и карты целиком читает не хуже; прежнюю можно вернуть.
 """
 
 import json
@@ -325,12 +326,12 @@ def setup_toolkit(progress: Progress = lambda _m: None, cancel=None):
 
 # ------------------------------------------------------------ данные
 
-def prepare_data(store: training.TrainingStore, progress: Progress = lambda _m: None) -> Dict[str, int]:
+def prepare_data(store: training.TrainingStore, progress: Progress = lambda _m: None, skip=()) -> Dict[str, int]:
     """Строки из проверенных карт → training/dataset; строки дополняются до пропорции 10:1."""
     from PIL import Image
 
     out = training.training_dir() / "dataset"
-    counts = training.build_dataset(store, out_dir=out, progress=progress)
+    counts = training.build_dataset(store, out_dir=out, progress=progress, skip=skip)
     for img_path in out.glob("*/images/*.png"):
         im = Image.open(img_path).convert("RGB")
         w, h = im.size
@@ -499,11 +500,27 @@ def _reset_engine():
         OcrEngine._instance = None
 
 
-def train_all(store: training.TrainingStore, progress: Progress = lambda _m: None, cancel=None) -> dict:
-    """Весь цикл: данные → обучение → проверка → подключение, если стало лучше. Возвращает итоги по моделям."""
+def whole_cards(store, key: str, new: Path, progress: Progress, cancel=None, limit: int = 40, skip=()):
+    """Верно прочитанных полей на отложенных картах целиком: (было, стало, всего полей)."""
+    from . import ocr_quality as q
+    from .ocr.ocr_engine import OcrEngine
+    side = training.FRONT if key == training.LATIN else training.BACK
+    cards = [c for c in q.pick(store, only_check=True) if c.side == side and c.id not in set(skip)][:limit]
+    if not cards:
+        return 0, 0, 0
+    title = f"{MODELS[key]['title']}: карты целиком, "
+    old = q.check(cards, OcrEngine(), progress, cancel, facts=False, title=title + "прежняя модель ")
+    now = q.check(cards, OcrEngine(models={key: new}), progress, cancel, facts=False, title=title + "новая модель ")
+    right = lambda rows: sum(s[q.OK] for s in q.score(rows).values())
+    return right(old), right(now), sum(s["total"] for s in q.score(now).values())
+
+
+def train_all(store: training.TrainingStore, progress: Progress = lambda _m: None, cancel=None, skip=()) -> dict:
+    """Весь цикл: данные → обучение → проверка → подключение, если стало лучше. Возвращает итоги по моделям.
+    skip — карты с сомнительной разметкой, которые не участвуют."""
     if not toolkit_ready():
         raise TrainError("Сначала установите инструменты обучения")
-    counts = prepare_data(store, progress)
+    counts = prepare_data(store, progress, skip)
     results = {}
     for key in MODELS:
         n = counts.get(f"{key}_train", 0)
@@ -514,9 +531,12 @@ def train_all(store: training.TrainingStore, progress: Progress = lambda _m: Non
         progress(f"{MODELS[key]['title']}: проверка на отложенных картах")
         before = accuracy(key, current_model(key))
         after = accuracy(key, new)
-        better = after > before or (after == before and after > 0)
+        was, now, fields = whole_cards(store, key, new, progress, cancel, skip=skip) if after > before else (0, 0, 0)
+        if cancel and cancel():
+            raise TrainError("Остановлено")
+        better = after > before and now >= was
         if better:
             install(key, new, before, after)
         results[key] = {"before": before, "after": after, "installed": better,
-                        "train": n, "val": counts.get(f"{key}_val", 0)}
+                        "train": n, "val": counts.get(f"{key}_val", 0), "cards": (was, now, fields)}
     return results

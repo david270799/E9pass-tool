@@ -2,7 +2,7 @@
 
 from PySide6.QtWidgets import QDialog, QMessageBox
 
-from .. import ocr_trainer, training
+from .. import ocr_quality, ocr_trainer, training
 from .widgets import BusyBar, button, frame, hbox, label, run_task, vbox, wrap_label
 
 
@@ -14,6 +14,7 @@ class TrainDialog(QDialog):
         self.resize(760, 560)
         self.cancelled = False
         self.running = False
+        self.show_doubts = False                 # «Проверить их» — открыть список сомнительных карт
 
         self.info = wrap_label("", muted=True)
         self.models_box = vbox(spacing=6)
@@ -31,7 +32,7 @@ class TrainDialog(QDialog):
             label("Обучение модели", h2=True),
             wrap_label("Модели распознавания дообучаются на ваших проверенных картах прямо на этом компьютере. "
                        "Каждая пятая карта откладывается для проверки. Новая модель подключается, только если "
-                       "читает точнее текущей; прежнюю всегда можно вернуть.", muted=True),
+                       "читает строки точнее текущей и карты целиком — не хуже; прежнюю всегда можно вернуть.", muted=True),
             self.info, mb, self.busy, self.status, None,
             hbox(self.setup_b, None, self.stop_b, button("Закрыть", on_click=self.reject), self.train_b),
             spacing=10, margins=(20, 16, 20, 16)))
@@ -113,6 +114,22 @@ class TrainDialog(QDialog):
             QMessageBox.information(self, "Обучение", "Слишком мало проверенных карт — разметьте хотя бы 20, "
                                                       "а лучше от 100.")
             return
+        skip = ocr_quality.doubtful(self.store)
+        if skip:
+            box = QMessageBox(QMessageBox.Question, "Сомнительная разметка",
+                              f"У {len(skip)} проверенных карт, возможно, ошибка в правильном ответе (например, в номере ID "
+                              "не 13 цифр). Такие карты портят обучение.\n\nЛучше просмотреть их перед обучением.",
+                              parent=self)
+            look = box.addButton("Просмотреть их", QMessageBox.AcceptRole)
+            go = box.addButton("Обучать без них", QMessageBox.DestructiveRole)
+            box.addButton("Отмена", QMessageBox.RejectRole)
+            box.exec()
+            if box.clickedButton() is look:
+                self.show_doubts = True
+                self.accept()
+                return
+            if box.clickedButton() is not go:
+                return
         self._start("Обучение модели")
 
         def done(results):
@@ -124,7 +141,9 @@ class TrainDialog(QDialog):
                     lines.append(f"• {title}: пропущено — {r['skipped']}")
                 else:
                     verdict = "подключена ✓" if r["installed"] else "не подключена (не стала точнее)"
-                    lines.append(f"• {title}: {r['before'] * 100:.0f}% → {r['after'] * 100:.0f}% верно — {verdict}"
+                    was, now, fields = r.get("cards", (0, 0, 0))
+                    whole = f"\n   карты целиком: {was} → {now} верных полей из {fields}" if fields else ""
+                    lines.append(f"• {title}: {r['before'] * 100:.0f}% → {r['after'] * 100:.0f}% строк верно — {verdict}{whole}"
                                  f"\n   (обучение: {r['train']} строк, проверка: {r['val']} строк)")
             small = [r["val"] for r in results.values() if "val" in r and r["val"] < 50]
             if small:
@@ -136,7 +155,7 @@ class TrainDialog(QDialog):
             self._finish()
             QMessageBox.warning(self, "Обучение", err)
 
-        run_task(ocr_trainer.train_all, self.store, cancel=lambda: self.cancelled, on_done=done, on_fail=failed,
+        run_task(ocr_trainer.train_all, self.store, skip=list(skip), cancel=lambda: self.cancelled, on_done=done, on_fail=failed,
                  on_progress=self._progress)
 
     def rollback(self, key):

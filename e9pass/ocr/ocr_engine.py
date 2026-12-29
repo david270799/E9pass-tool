@@ -174,11 +174,14 @@ def _card_score(pts, shape, beyond: bool = False) -> float:
 
 
 SURE = 0.48        # уверенность поиска карты: ниже — смотрим и прежним способом
+NEW_FINDER = True  # новый поиск углов (Настройки → ID-карты); False — только прежний, по контуру
 
 
 def find_card_corners(img: Image.Image) -> Optional[np.ndarray]:
     """Углы карты на фото (tl, tr, br, bl) в пикселях исходного изображения или None.
     Угол может оказаться за краем снимка, если карта в кадр чуть не поместилась."""
+    if not NEW_FINDER:
+        return _corners_by_contour(img)
     from . import card_finder
     rgb = np.array(img.convert("RGB"))
     quad, sure = card_finder.find(rgb)
@@ -239,10 +242,18 @@ def order_corners(pts: np.ndarray) -> np.ndarray:
 
 
 def crop_card(img: Image.Image) -> Image.Image:
-    from ..scan import warp_perspective
+    return crop_card_turned(img)[0]
+
+
+def crop_card_turned(img: Image.Image):
+    """(карта, на сколько градусов она при этом повернута, нашлись ли углы): вертикальная кладется на бок."""
+    from ..scan import _target_size, warp_perspective
 
     pts = find_card_corners(img)
-    return warp_perspective(img, pts) if pts is not None else img
+    if pts is None:
+        return img, 0, False
+    width, height = _target_size(np.array(pts, np.float32))
+    return warp_perspective(img, pts), 90 if height > width else 0, True
 
 
 def _text_crop(img: Image.Image, raw) -> Optional[Image.Image]:
@@ -360,12 +371,17 @@ class OcrEngine:
     _instance = None
     _lock = threading.Lock()
 
-    def __init__(self, trained: bool = True):
-        """trained=False — только стандартные модели (учебный набор не должен зависеть от дообученной)."""
+    def __init__(self, trained: bool = True, models: Optional[dict] = None):
+        """trained=False — только стандартные модели (учебный набор не должен зависеть от дообученной).
+        models — {модель: файл}: проверить новую модель, не подключая ее."""
         from rapidocr import RapidOCR  # импорт только при создании
 
-        self.reader = RapidOCR(params=rapidocr_params(trained))
-        self.latin = RapidOCR(params=latin_params(trained))
+        params, latin = rapidocr_params(trained), latin_params(trained)
+        for p, key in ((params, "korean"), (latin, "latin")):
+            if models and models.get(key):
+                p["Rec.model_path"] = str(models[key])
+        self.reader = RapidOCR(params=params)
+        self.latin = RapidOCR(params=latin)
         self._run_lock = threading.Lock()
 
     @classmethod
@@ -443,23 +459,25 @@ class OcrEngine:
     def read_front_detail(self, path):
         """(поля карты, строки, изображение в лучшем положении, фрагменты OCR с рамками, поворот)."""
         photo = load_image(path)
-        corners = find_card_corners(photo)
-        card = photo if corners is None else crop_card(photo)
-        variants = [resize_max(card)]
+        card, turn, found = crop_card_turned(photo)
+        variants = [(resize_max(card), turn, found)]
         if max(card.size) < 1600:  # маленькое фото — вторая попытка в увеличенном виде
-            variants.append(resize_max(card, upscale=True))
+            variants.append((resize_max(card, upscale=True), turn, found))
+        if found:   # с карты прочиталось не все: углы могли ошибиться — читаем фото целиком
+            variants.append((resize_max(photo), 0, False))
         # 180° не пробуем: RapidOCR сам переворачивает строки вверх ногами, но тогда строки
         # идут в обратном порядке и ФИО собирается неправильно.
-        tried = []  # (поворот, данные, строки, изображение, фрагменты OCR)
-        for img in variants:
+        tried = []  # (поворот фото, данные, строки, изображение, фрагменты OCR)
+        for img, turn, found in variants:
             for angle in (0, 90, 270):
                 t = self._front_pass(img, angle)
+                t = ((t[0] + turn) % 360, *t[1:])
                 tried.append(t)
                 d = t[1]
                 if (front_orientation_ok(t[2]) and d.reg_no and d.name and d.country
                         and reg_no_checksum_ok(d.reg_no)):
                     return d, t[2], t[3], t[4], t[0]
-            if corners is None:
+            if not found:
                 # Края карты не нашлись (пестрый фон): вырезаем карту по области с текстом
                 # в лучшем положении и читаем ее крупнее.
                 best = max(tried, key=self._front_rank)

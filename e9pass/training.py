@@ -439,9 +439,10 @@ def _crop(img, box, pad_ratio: float = 0.15):
 def back_detail(engine, path: Path):
     """Оборот в лучшем положении: (строки, изображение, фрагменты OCR, поворот) — как при приемке."""
     from .ocr import back as back_ocr
-    from .ocr.ocr_engine import crop_card, group_lines, load_image, resize_max
+    from .ocr.ocr_engine import crop_card_turned, group_lines, load_image, resize_max
 
-    card = resize_max(crop_card(load_image(path)))
+    card, turn, _found = crop_card_turned(load_image(path))
+    card = resize_max(card)
     best = None
     for angle in (0, 90, 270, 180):
         img = card.rotate(angle, expand=True) if angle else card
@@ -449,7 +450,7 @@ def back_detail(engine, path: Path):
         lines = group_lines(raw)
         key = back_ocr.orientation_score(lines)
         if best is None or key > best[0]:
-            best = (key, lines, img, raw, angle)
+            best = (key, lines, img, raw, (angle + turn) % 360)
     return best[1], best[2], best[3], best[4]
 
 
@@ -521,10 +522,11 @@ def card_lines(engine, card: Card):
 
 
 def build_dataset(store: TrainingStore, engine=None, out_dir: Optional[Path] = None,
-                  progress: Callable[[str], None] = lambda _m: None) -> dict:
+                  progress: Callable[[str], None] = lambda _m: None, skip: Iterable[int] = ()) -> dict:
     """Вырезает строки из проверенных карт: out_dir/{latin,korean}/{train,val}.txt + images/.
     Каждая пятая карта (по содержимому фото) — проверочная, в обучение не попадает.
-    Строки ищет стандартный OCR: тогда набор одинаков при любой подключенной модели и сравнение честное."""
+    Строки ищет стандартный OCR: тогда набор одинаков при любой подключенной модели и сравнение честное.
+    skip — карты с сомнительной разметкой: в набор не берем."""
     from .ocr.ocr_engine import OcrEngine
 
     engine = engine or OcrEngine(trained=False)
@@ -533,7 +535,8 @@ def build_dataset(store: TrainingStore, engine=None, out_dir: Optional[Path] = N
         shutil.rmtree(out_dir)
     counts = {f"{m}_{s}": 0 for m in (LATIN, KOREAN) for s in ("train", "val")}
     files = {}
-    cards = [c for c in store.cards(DONE) if c.side in (FRONT, BACK)]
+    skip = set(skip)
+    cards = [c for c in store.cards(DONE) if c.side in (FRONT, BACK) and c.id not in skip]
     for i, card in enumerate(cards, 1):
         progress(f"Строки с карт {i}/{len(cards)}")
         split = "val" if int(card.image_hash[:8], 16) % 5 == 0 else "train"

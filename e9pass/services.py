@@ -198,14 +198,17 @@ def _read_front(engine: OcrEngine, path: Path, lines: Optional[List[str]] = None
 
 
 def _read_back(engine: OcrEngine, path: Path, lines: Optional[List[str]] = None):
-    from .ocr.ocr_engine import crop_card, load_image
+    from .ocr.ocr_engine import crop_card_turned, load_image
     from .ocr.ocr_engine import resize_max
-    card = crop_card(load_image(path))
+    photo = load_image(path)
+    card, _turn, found = crop_card_turned(photo)
     # Карта на фото бывает повернута как угодно: пробуем все положения и берем то, где адрес
     # найден и даты таблицы идут по порядку (перевернутый снимок OCR читает снизу вверх).
     variants = [resize_max(card)]
     if max(card.size) < 1600:
         variants.append(resize_max(card, upscale=True))
+    if found:                                    # углы могли ошибиться — напоследок читаем фото целиком
+        variants.append(resize_max(photo))
     best_lines, best_key = [], None
     for img in variants:
         for angle in (0, 90, 270, 180):
@@ -395,6 +398,7 @@ def make_id_a4(db: Database, client_id: int, front_path: Path, corners=None,
     png, pdf = scan.process_id_photo(Path(front_path), out_dir, corners, filter_mode, strength, margin_mm,
                                      rotate=rotate, rounded=rounded)
     _save_scan_settings(client, "ID_front", front_path, corners, filter_mode, strength, margin_mm, rotate, rounded)
+    db.set_meta(f"scan_version:{client_id}", str(scan.VERSION))
     for d in db.documents_of_type(client_id, BUILTIN_A4):
         db.delete_document(d.id)
     db.add_document(client_id, BUILTIN_A4, pdf, original_name=pdf.name, is_processed_scan=1,
