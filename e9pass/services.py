@@ -564,6 +564,9 @@ def add_documents(db: Database, client_id: int, paths: Iterable[Path], engine: O
         dst = _named_with_real_ext(client.folder / ORIGINALS, path, real)
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(path, dst)
+        if real == ".pdf":
+            from .panel_clean import strip_in_place
+            strip_in_place(dst)
         doc_id = db.add_document(client_id, "", dst, original_name=path.name)
         doc = next(d for d in db.documents(client_id) if d.id == doc_id)
         progress(f"{i}/{len(paths)} · проверяю пароль {dst.name}")

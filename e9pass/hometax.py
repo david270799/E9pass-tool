@@ -162,10 +162,13 @@ def collect_contract(client_id: int, full_name: str) -> bool:
         return False
     if len(name.split()) < 2:                   # одно слово за ФИО не считается — узнается по слову «договор»
         name += " договор"
+    target = route_dir(client_id) / f"{name}.pdf"
     try:
-        shutil.move(str(max(done, key=lambda f: f.stat().st_mtime)), str(route_dir(client_id) / f"{name}.pdf"))
+        shutil.move(str(max(done, key=lambda f: f.stat().st_mtime)), str(target))
     except OSError:
         return False
+    from .panel_clean import strip_in_place
+    strip_in_place(target)                      # расширение до 0.9.1 печатало поверх договора свою полоску
     return True
 
 

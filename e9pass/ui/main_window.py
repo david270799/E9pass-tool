@@ -176,7 +176,21 @@ class MainWindow(QMainWindow):
         self.sync_timer = QTimer(self)
         self.sync_timer.timeout.connect(lambda: self.run_sync(False))
         self.sync_timer.start(30 * 60_000)
-        QTimer.singleShot(4000, lambda: self.run_sync(False))
+        # сначала договоры с полоской расширения, потом синхронизация — чтобы разошлись уже чистые
+        QTimer.singleShot(1500, self.clean_contracts)
+
+    def clean_contracts(self):
+        from .. import panel_clean
+        from .widgets import run_task
+
+        def done(rep):
+            self.state.busy_changed.emit("")
+            if rep:
+                self.state.data_changed.emit()
+                show_clean_result(self, rep)
+            self.run_sync(False)
+        run_task(panel_clean.clean_saved, self.state.db, on_done=done, on_fail=lambda _err: self.run_sync(False),
+                 on_progress=self.state.busy_changed.emit)
 
     def run_sync(self, manual: bool):
         from pathlib import Path
@@ -471,6 +485,24 @@ def main():
                                            get_inbox=inbox_folder, get_current=lambda: win.last_client,
                                            on_change=win.state.route_changed.emit)
     sys.exit(app.exec())
+
+
+def show_clean_result(parent, rep):
+    """Что сделано с договорами, в которые расширение напечатало свою полоску."""
+    from PySide6.QtWidgets import QMessageBox
+
+    def names(items):
+        return "\n• ".join(items[:15]) + (f"\n… и еще {len(items) - 15}" if len(items) > 15 else "")
+    lines = []
+    if rep.cleaned:
+        lines.append(f"Из договоров убрана полоска E9pay, клиентов: {len(rep.cleaned)}\n• {names(rep.cleaned)}\n\n"
+                     "Прежние файлы лежат в папке клиента, в подпапке «old».")
+    if rep.masters:
+        lines.append(f"Master-PDF собран заново, клиентов: {len(rep.masters)}. Если вы уже отправляли по ним ZIP или "
+                     f"печатали — сделайте это еще раз:\n• {names(rep.masters)}")
+    if rep.failed:
+        lines.append(f"⚠ Не получилось, проверьте сами:\n• {names(rep.failed)}")
+    QMessageBox.information(parent, "Договоры", "\n\n".join(lines))
 
 
 def show_sync_result(parent, res):
