@@ -32,6 +32,7 @@ class TrainingPage(QWidget):
         self.editing = None  # карта, поля которой сейчас на экране (для автосохранения исправлений)
         self.filter = None
         self.ocr_running = False
+        self.finding = False    # идет поиск потерянных рамок
         self.show_boxes = True  # галочка «Показывать рамки» запоминается между картами
 
         title = label("Обучение OCR", h1=True)
@@ -233,6 +234,7 @@ class TrainingPage(QWidget):
         self.view = view
         self.rotation = card.rotation or 0
         self._show_photo(card.region_map)
+        self._find_lost_regions(card)
 
         # сторона карты
         self.side = card.side if card.side in (training.FRONT, training.BACK) else training.FRONT
@@ -317,7 +319,7 @@ class TrainingPage(QWidget):
         c = self.current
         if c is None or self.editing != c.id or self.side not in (training.FRONT, training.BACK):
             return
-        regions = self.view.regions()
+        regions = self._regions(c)
         if self.side == training.FRONT:
             self.store.save_draft(c.id, training.FRONT, name=self.f_name.text().upper(), arc=self.f_arc.text(),
                                   country=self.f_country.text().upper(), rotation=self.rotation,
@@ -340,6 +342,37 @@ class TrainingPage(QWidget):
             self.view.set_regions(regions)
         except Exception as e:  # noqa: BLE001
             self.view.set_text(f"Не удалось открыть фото: {e}")
+
+    def _regions(self, card) -> dict:
+        """Рамки с экрана; если фото не открылось — те, что были сохранены (их нельзя стирать)."""
+        shown = self.view.regions()
+        return dict(card.region_map) if shown is None else shown
+
+    def _find_lost_regions(self, card):
+        """Рамок у карты нет (не нашлись или стерлись) — поискать в фоне и показать, если карта еще на экране."""
+        vals = {f: getattr(card, f) for f in training.FIELDS_FRONT + training.FIELDS_BACK if getattr(card, f)}
+        if card.region_map or card.side not in (training.FRONT, training.BACK) or not vals or not self.view.item:
+            return
+        if self.finding:                         # ищем по одной: очередь OCR не забиваем
+            return
+        self.finding = True
+        view, rotation = self.view, self.rotation
+
+        def find(progress=None):
+            from ..ocr.ocr_engine import OcrEngine
+            return training.find_regions(OcrEngine.get(), card.path, card.side, vals, rotation)
+
+        def done(found):
+            self.finding = False
+            now = self.current
+            if now is not None and now.id != card.id:      # пока искали, открыли другую карту
+                if self.editing == now.id and self.view.regions() == {}:
+                    self._find_lost_regions(now)
+                return
+            if self.current is not None and self.current.id == card.id and self.view is view \
+                    and self.rotation == rotation and view.regions() == {}:
+                view.set_regions(found)
+        run_task(find, on_done=done, on_fail=lambda _err: setattr(self, "finding", False))
 
     def _toggle_boxes(self, on: bool):
         self.show_boxes = on
@@ -365,7 +398,7 @@ class TrainingPage(QWidget):
         if self.side == training.BACK and not self.f_address.text().strip():
             QMessageBox.information(self, "Обучение OCR", "Впишите адрес — или отметьте «Не карта».")
             return
-        regions = self.view.regions()
+        regions = self._regions(c)
         if self.side == training.FRONT:
             regions = {k: v for k, v in regions.items() if k in training.FIELDS_FRONT}
             self.store.save_label(c.id, training.FRONT, name=self.f_name.text().upper(), arc=self.f_arc.text(),

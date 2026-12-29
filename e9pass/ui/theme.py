@@ -88,6 +88,7 @@ QScrollBar::handle:vertical {{ background: #3A3A3A; border-radius: 5px; min-heig
 QScrollBar:horizontal {{ background: transparent; height: 10px; }}
 QScrollBar::handle:horizontal {{ background: #3A3A3A; border-radius: 5px; min-width: 30px; }}
 QScrollBar::add-line, QScrollBar::sub-line {{ width: 0; height: 0; }}
+QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
 
 QTreeWidget, QTableWidget, QListWidget {{ background: {SURFACE}; border: 1px solid {LINE}; border-radius: 12px;
     alternate-background-color: #222; outline: none; }}

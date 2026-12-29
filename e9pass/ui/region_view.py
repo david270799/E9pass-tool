@@ -1,14 +1,33 @@
 """Фото карты с рамками полей (ФИО, номер, страна, адрес): рамку можно подвинуть за углы."""
 
-from PySide6.QtCore import QPointF, QRectF
+from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QBrush, QColor, QFont, QPen
-from PySide6.QtWidgets import QGraphicsRectItem, QGraphicsSimpleTextItem
+from PySide6.QtWidgets import QGraphicsEllipseItem, QGraphicsItem, QGraphicsRectItem, QGraphicsSimpleTextItem
 
 from .preview import ZoomView
-from .scan_editor import Handle
 
 FIELD_STYLE = {"name": ("ФИО", "#F5C518"), "arc": ("Номер", "#4DA3FF"), "country": ("Страна", "#3DDC84"),
                "address": ("Адрес", "#F5C518")}
+
+
+class Corner(QGraphicsEllipseItem):
+    """Угол рамки: размер на экране постоянный при любом увеличении. Своя, а не из редактора скана:
+    там точки устроены иначе, и правка одних не должна ломать другие."""
+
+    def __init__(self, on_move, color, radius=5):
+        super().__init__(-radius, -radius, 2 * radius, 2 * radius)
+        self.on_move = on_move
+        self.setBrush(QBrush(QColor(color)))
+        self.setPen(QPen(QColor("#121212"), 3))
+        self.setFlags(QGraphicsItem.ItemIsMovable | QGraphicsItem.ItemSendsGeometryChanges
+                      | QGraphicsItem.ItemIgnoresTransformations)
+        self.setCursor(Qt.SizeAllCursor)
+        self.setZValue(10)
+
+    def itemChange(self, change, value):
+        if change == QGraphicsItem.ItemPositionHasChanged:
+            self.on_move()
+        return super().itemChange(change, value)
 
 
 class RegionBox:
@@ -38,8 +57,7 @@ class RegionBox:
         self._moving = False
         self.handles = []
         for i in range(4):
-            h = Handle(lambda i=i: self._moved(i), radius=5)
-            h.setBrush(QBrush(QColor(color)))
+            h = Corner(lambda i=i: self._moved(i), color)
             scene.addItem(h)
             self.handles.append(h)
         self._place(rect)
@@ -93,9 +111,10 @@ class RegionView(ZoomView):
             self.boxes[field] = RegionBox(self.scene(), field, QRectF(x0 * w, y0 * h, (x1 - x0) * w, (y1 - y0) * h))
             self.boxes[field].set_visible(self.show_boxes)
 
-    def regions(self) -> dict:
+    def regions(self):
+        """{поле: область} или None — фото не показано, и об областях ничего не известно."""
         if not self.item:
-            return {}
+            return None
         w, h = self.item.pixmap().width(), self.item.pixmap().height()
         out = {}
         for field, b in self.boxes.items():
@@ -128,6 +147,6 @@ class RegionView(ZoomView):
 
     def mouseDoubleClickEvent(self, e):
         # двойной щелчок по точке не должен сбрасывать масштаб
-        if isinstance(self.itemAt(e.position().toPoint()), Handle):
+        if isinstance(self.itemAt(e.position().toPoint()), Corner):
             return
         super().mouseDoubleClickEvent(e)
