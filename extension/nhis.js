@@ -20,6 +20,7 @@
   host.id = "e9pay-nhis";
   const root = host.attachShadow({ mode: "open" });
   root.innerHTML = `<style>
+    @media print{:host{display:none!important}}
     .box{position:fixed;left:20px;bottom:20px;z-index:2147483000;width:280px;background:#181818;color:#fff;border:1px solid #3a3a3a;
       border-radius:12px;padding:14px;font:13px/1.45 "Segoe UI","Malgun Gothic",sans-serif;box-shadow:0 8px 28px rgba(0,0,0,.45)}
     .box.ok{border:2px solid #3DDC84} .head{display:flex;align-items:center;margin-bottom:10px} b{flex:1;font-size:14px}

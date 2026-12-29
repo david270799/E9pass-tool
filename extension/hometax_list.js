@@ -289,6 +289,7 @@
 
   // ------------------------------------------------------------ панель
   const css = `
+    @media print{:host{display:none!important}}
     .box{position:fixed;left:20px;bottom:20px;z-index:2147483000;width:320px;background:#181818;color:#fff;
       border:1px solid #3a3a3a;border-radius:12px;padding:14px;font:13px/1.45 "Segoe UI","Malgun Gothic",sans-serif;
       box-shadow:0 8px 28px rgba(0,0,0,.45)}

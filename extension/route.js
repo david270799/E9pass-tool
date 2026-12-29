@@ -66,7 +66,9 @@
       const host = make("div");
       host.id = "e9pay-route";
       const root = host.attachShadow({ mode: "open" });
+      // печать в PDF: панель не должна попасть в документ клиента
       root.append(make("style", "", `
+        @media print{:host{display:none!important}}
         .bar{position:fixed;left:50%;top:10px;transform:translateX(-50%);z-index:2147483000;width:600px;max-width:94vw;box-sizing:border-box;background:#181818;color:#fff;
           border:1px solid #3a3a3a;border-radius:12px;padding:10px 14px;font:13px/1.45 "Segoe UI","Malgun Gothic",sans-serif;box-shadow:0 8px 28px rgba(0,0,0,.45);text-align:left}
         .bar.need{border:2px solid #F5C518} .bar.done{border:2px solid #3DDC84}
