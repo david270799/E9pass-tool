@@ -759,8 +759,16 @@ def finish_route(db: Database, client_id: int, partial: bool = False, inbox: str
     files = inbox_files(hometax.route_dir(client_id))
     had = {d.original_name for d in db.documents(client_id)}
     ids, left = take_from_inbox(db, client_id, files, return_to=inbox) if files else ([], [])
-    new = [d for d in db.documents(client_id) if d.id in ids]
+    from . import contract_docs
     problems = []
+    for x in contract_docs.check_new(db, client_id, ids):      # маршрут не останавливаем: копию не добавляем
+        if x["kind"] == contract_docs.SAME:
+            contract_docs.drop(db, client_id, x["doc"])
+            problems.append(f"Договор {x['number'] or x['old'].path.name} уже был в карточке, копию не добавил.")
+        elif x["kind"] == contract_docs.UNCLEAR:
+            problems.append("У клиента теперь два договора, но номер одного не прочитан. Проверьте, не копия ли это.")
+    ids = [i for i in ids if any(d.id == i for d in db.documents(client_id))]
+    new = [d for d in db.documents(client_id) if d.id in ids]
     if any(d.password_status == "locked" for d in new):
         problems.append("Страховка не открылась датой рождения клиента. Возможно, на nhis.or.kr вошли под другим человеком.")
     repeated = sorted(d.original_name for d in new if d.original_name in had)
@@ -1175,22 +1183,31 @@ def export_client_zip(db: Database, client_id: int, out_dir: Path) -> Path:
 def print_plan(db: Database, client_ids: List[int]):
     """Для печати: [(клиент, [файлы по порядку], [чего не хватает])].
 
-    Порядок по каждому клиенту: документы с отметкой «Печать» (договор и т.п.), затем ID на А4.
+    Порядок по каждому клиенту: документы с отметкой «Печать» (договор и т.п.), затем ID на А4. У второго
+    договора — своя ID-карта: договор 1, ID, договор 2, ID. Копия с тем же номером печатается один раз.
     """
     rules = [r for r in db.rules() if r.print_step3]
     doc_rules = [r for r in rules if r.code != BUILTIN_A4]
+    from . import contract_docs
     plan = []
     for cid in client_ids:
         client = db.client(cid)
         docs = db.documents(cid)
-        files, missing = [], []
+        files, missing, more, card = [], [], [], []
         for r in doc_rules + [r for r in rules if r.code == BUILTIN_A4]:
             items = [d.path for d in docs if d.doc_type == r.code and d.password_status != "locked"
                      and d.path.exists()]
+            if items and r.code == contract_docs.CODE:
+                items = [d.path for d in contract_docs.unique(db, cid)]
+                items, more = items[:1], items[1:]
+            elif r.code == BUILTIN_A4:
+                card = items
             if items:
                 files += items
             else:
                 missing.append(r.doc_name)
+        for path in more:
+            files += [path, *card]
         plan.append((client, files, missing))
     return plan
 

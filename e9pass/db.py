@@ -359,6 +359,8 @@ class Database:
             row = c.execute("SELECT uid FROM clients WHERE id=?", (client_id,)).fetchone()
             if row and row["uid"]:  # удален здесь — синхронизация не вернет его обратно (у других он остается)
                 c.execute("INSERT OR IGNORE INTO sync_ignored(uid, doc_hash) VALUES (?, '')", (row["uid"],))
+            c.execute("DELETE FROM meta WHERE key IN (SELECT 'contract:' || id FROM client_documents WHERE client_id=?)",
+                      (client_id,))            # прочитанное из договоров уходит вместе с клиентом
             c.execute("DELETE FROM clients WHERE id=?", (client_id,))
 
     # ------------------------------------------------------------ документы
@@ -396,6 +398,7 @@ class Database:
                 c.execute("INSERT OR IGNORE INTO sync_ignored(uid, doc_hash) VALUES (?, ?)",
                           (row["uid"], row["file_hash"]))
             c.execute("DELETE FROM client_documents WHERE id=?", (doc_id,))
+            c.execute("DELETE FROM meta WHERE key=?", (f"contract:{doc_id}",))
 
     # ------------------------------------------------------------ синхронизация
 

@@ -8,7 +8,7 @@ from PySide6.QtPrintSupport import QPrintDialog, QPrinter
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QFileDialog, QGridLayout, QHeaderView, QListView,
                                QListWidget, QListWidgetItem, QMessageBox, QTableWidget, QTableWidgetItem, QWidget)
 
-from .. import pdf_tools, services
+from .. import contract_docs, pdf_tools, services
 from .widgets import button, frame, hbox, label, thumbnail, vbox, wrap_label
 
 
@@ -55,7 +55,7 @@ class PrintPage(QWidget):
         self.table.setTextElideMode(Qt.ElideNone)
         h = self.table.horizontalHeader()
         h.setSectionResizeMode(1, QHeaderView.Stretch)
-        for col, w in ((0, 40), (2, 140), (3, 100)):
+        for col, w in ((0, 40), (2, 165), (3, 100)):
             self.table.setColumnWidth(col, w)
         self.table.itemChanged.connect(self._item_changed)
         self.count_label = label("", caps=True)
@@ -65,7 +65,8 @@ class PrintPage(QWidget):
         self.warn_text = wrap_label("", warn=True)
         self.warn_box.setLayout(vbox(self.warn_text, margins=(14, 10, 14, 10)))
         left = frame("panel")
-        left.setFixedWidth(560)
+        left.setMinimumWidth(480)
+        left.setMaximumWidth(560)
         left.setLayout(vbox(hbox(self.count_label, None, clear_b, select_all), self.table, self.warn_box,
                             spacing=10, margins=(14, 14, 14, 14)))
 
@@ -127,8 +128,10 @@ class PrintPage(QWidget):
             doc_missing = [m for m in missing if not m.startswith("ID")]
             docs_files = [f for f in files if "_A4" not in f.name]
             pages = sum(pdf_tools.page_count(f) for f in docs_files)
-            doc_item = QTableWidgetItem("нет: " + ", ".join(doc_missing) if doc_missing else f"{pages} стр.")
-            id_item = QTableWidgetItem("нет скана" if id_missing else "готов")
+            cards = len(files) - len(docs_files)            # ID-карта повторяется после каждого договора
+            doc_item = QTableWidgetItem("нет: " + ", ".join(doc_missing) if doc_missing else
+                                        (f"{cards} договора · " if cards > 1 else "") + f"{pages} стр.")
+            id_item = QTableWidgetItem("нет скана" if id_missing else f"готов · × {cards}" if cards > 1 else "готов")
             for it, bad in ((doc_item, doc_missing), (id_item, id_missing)):
                 if bad:
                     it.setForeground(Qt.yellow)
@@ -174,11 +177,13 @@ class PrintPage(QWidget):
         pages = 0
         n = 0
         for c, files, _m in plan:
+            paths = [d.path for d in contract_docs.unique(self.state.db, c.id)]
             for f in files:
                 n += 1
                 count = pdf_tools.page_count(f)
                 pages += count
-                kind = "ID · А4" if "_A4" in f.name else f"Договор · {count} стр."
+                kind = ("ID · А4" if "_A4" in f.name else f"Договор {paths.index(f) + 1}" if f in paths and len(paths) > 1
+                        else f"Договор · {count} стр.")
                 it = QListWidgetItem(f"{n}. {kind}\n{c.full_name.split(' ')[0]}")
                 it.setData(Qt.UserRole, str(f))
                 it.setToolTip("Двойной щелчок — посмотреть")

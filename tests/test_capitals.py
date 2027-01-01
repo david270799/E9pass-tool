@@ -67,8 +67,8 @@ def test_all_name_fields(app, tmp_path):
     contracts.rows = [ContractData(file="a.pdf")]
     contracts.refresh()
     host = QWidget()
-    delegate = contracts.table.itemDelegateForColumn(1)
-    editor = delegate.createEditor(host, QStyleOptionViewItem(), contracts.table.model().index(0, 1))
+    delegate = contracts.table.itemDelegateForColumn(2)
+    editor = delegate.createEditor(host, QStyleOptionViewItem(), contracts.table.model().index(0, 2))
     assert isinstance(editor, QLineEdit)
     QTest.keyClicks(editor, "kim")
     assert editor.text() == "KIM"

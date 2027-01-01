@@ -31,10 +31,10 @@ FORM = """E9PASS 서비스 신청서(개인범용)
 
 
 def make_contract(path, name="karimov jasur bakhtiyor ugli", birth="900101", phone="010-1234-5678",
-                  email="jasur.karimov@gmail.com"):
+                  email="jasur.karimov@gmail.com", number="261021-1076-0000"):
     words = name.split()
     text = FORM.format(name=name, birth=birth, phone=phone, email=email, sign1=" ".join(words[:2]),
-                       sign2=" ".join(words[2:]))
+                       sign2=" ".join(words[2:])).replace("261021-1076-0000", number)
     doc = pymupdf.open()
     page = doc.new_page()
     page.insert_text((50, 60), text, fontname="korea", fontsize=10)
@@ -57,13 +57,13 @@ def test_merged_ocr_lines():
             "후 02-1899-6943 휴대폰 번호 010 3456 7890\nrustam95@naver.com\n이름:boboev rustam (인)\nravshanovich")
     f = contracts.parse_contract_text(text)
     assert f == {"full_name": "BOBOEV RUSTAM RAVSHANOVICH", "birth_date": "950303", "phone": "010-3456-7890",
-                 "email": "rustam95@naver.com"}
+                 "email": "rustam95@naver.com", "number": "261021-1076-0000"}
 
 
 def test_missing_fields_reported():
     f = contracts.parse_contract_text("이름\nnguyen van an\n전화\n02-1899-6943")
     r = contracts.ContractData(file="x.pdf", **f)
-    assert r.full_name == "NGUYEN VAN AN" and r.problems == ["нет даты рождения", "нет телефона"]
+    assert r.full_name == "NGUYEN VAN AN" and r.problems == ["нет номера", "нет даты рождения", "нет телефона"]
 
 
 def test_excel_export_importable_as_registry(tmp_path):
@@ -73,8 +73,8 @@ def test_excel_export_importable_as_registry(tmp_path):
     out = contracts.export_contracts(rows, tmp_path / "c.xlsx")
     ws = load_workbook(out).active
     header = [c.value for c in ws[1]]
-    assert header[:6] == ["№", "ФИО", "Дата рождения", "Дата рождения (ДД.ММ.ГГГГ)", "Телефон", "E-mail"]
-    assert [c.value for c in ws[3]][1:6] == ["SAIDOVA MADINA AKMALOVNA", "970707", "07.07.1997", "010-2345-6789",
+    assert header[:7] == ["№", "Номер договора", "ФИО", "Дата рождения", "Дата рождения (ДД.ММ.ГГГГ)", "Телефон", "E-mail"]
+    assert [c.value for c in ws[3]][2:7] == ["SAIDOVA MADINA AKMALOVNA", "970707", "07.07.1997", "010-2345-6789",
                                              "m@naver.com"]
     # те же заголовки, что у реестра: «Импорт реестра» найдет ФИО, телефон и e-mail
     assert {"name", "phone", "email"} <= set(services._header_map([str(h) for h in header]))

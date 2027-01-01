@@ -1,4 +1,4 @@
-"""Договоры E9PASS (서비스 신청서) → ФИО, дата рождения, телефон, e-mail → Excel.
+"""Договоры E9PASS (서비스 신청서) → номер договора, ФИО, дата рождения, телефон, e-mail → Excel.
 
 Бланк приходит PDF с текстовым слоем: данные берутся из текста (точно и мгновенно).
 Если текста нет (скан или фото бланка) — страница читается OCR."""
@@ -17,6 +17,7 @@ CONTRACT_EXTENSIONS = {".pdf", ".jpg", ".jpeg", ".png"}
 
 _MOBILE = re.compile(r"(?<!\d)(01[016789])[-.\s]?(\d{3,4})[-.\s]?(\d{4})(?!\d)")
 _RRN = re.compile(r"(?<!\d)(\d{6})\s*-?\s*[\d*]{1,7}")          # 930316******* / 930316-5******
+_NUMBER = re.compile(r"(?<!\d)(\d{6})\s*[-–—~]\s*(\d{4})\s*[-–—~]\s*(\d{4})(?!\d)")   # 신청번호: 261229-7449-2525
 _EMAIL = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
 
 
@@ -29,6 +30,9 @@ class ContractData:
     email: str = ""
     source: str = ""          # «текст PDF» / «OCR»
     error: str = ""
+    number: str = ""          # 신청번호 — номер договора
+    client_id: int = 0        # договор из карточки клиента
+    doc_id: int = 0
 
     @property
     def birth_dotted(self) -> str:
@@ -43,7 +47,7 @@ class ContractData:
     def problems(self) -> List[str]:
         if self.error:
             return [self.error]
-        return [t for t, v in (("нет ФИО", self.full_name), ("нет даты рождения", self.birth_date),
+        return [t for t, v in (("нет номера", self.number), ("нет ФИО", self.full_name), ("нет даты рождения", self.birth_date),
                                ("нет телефона", self.phone)) if not v]
 
 
@@ -92,6 +96,20 @@ def _mobile(text: str) -> str:
     return f"{m.group(1)}-{m.group(2)}-{m.group(3)}" if m else ""
 
 
+def normalize_number(text: str) -> str:
+    """Номер договора в виде 000000-0000-0000 ('' — это не номер)."""
+    m = _NUMBER.search(text or "")
+    if not m:
+        digits = re.sub(r"\D", "", text or "")
+        return f"{digits[:6]}-{digits[6:10]}-{digits[10:]}" if len(digits) == 14 else ""
+    return "-".join(m.groups())
+
+
+def _number(text: str) -> str:
+    m = _NUMBER.search(text)
+    return "-".join(m.groups()) if m else ""
+
+
 def normalize_mobile(text: str) -> str:
     """Ручной ввод «010 9999 8888» / «01099998888» → 010-9999-8888."""
     return _mobile(text)
@@ -127,7 +145,9 @@ def parse_contract_text(text: str) -> dict:
     birth = _after_label(lines, ("주민등록번호", "외국인등록번호", "생년월일"), _birth)
     phone = _after_label(lines, ("휴대폰 번호", "휴대폰번호", "휴대폰", "핸드폰"), _mobile) or _mobile(text)
     email = _after_label(lines, ("이메일", "e-mail", "E-mail"), _email) or _email(text)
-    return {"full_name": " ".join(name.split()).upper(), "birth_date": birth, "phone": phone, "email": email}
+    number = _after_label(lines, ("신청번호",), _number) or _number(text)
+    return {"full_name": " ".join(name.split()).upper(), "birth_date": birth, "phone": phone, "email": email,
+            "number": number}
 
 
 def _ocr_text(path: Path, engine=None) -> str:
@@ -151,7 +171,19 @@ def _ocr_text(path: Path, engine=None) -> str:
     return "\n".join(out)
 
 
-def read_contract(path: Path, engine=None) -> ContractData:
+def has_text(path: Path) -> bool:
+    """PDF с текстовым слоем (иначе это скан — читается OCR)."""
+    if path.suffix.lower() != ".pdf":
+        return False
+    import pymupdf
+    try:
+        with pymupdf.open(path) as doc:
+            return not doc.needs_pass and any(p.get_text().strip() for p in doc)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def read_contract(path: Path, engine=None, ocr: bool = True) -> ContractData:
     path = Path(path)
     res = ContractData(file=path.name)
     try:
@@ -165,11 +197,11 @@ def read_contract(path: Path, engine=None) -> ContractData:
                 text = "\n".join(p.get_text() for p in doc)
         fields = parse_contract_text(text) if text.strip() else {}
         res.source = "текст PDF"
-        if not fields or not (fields["full_name"] and fields["phone"]):
+        if ocr and (not fields or not (fields["number"] or fields["full_name"] and fields["phone"])):
             fields = parse_contract_text(_ocr_text(path, engine))  # скан / фото бланка
             res.source = "OCR"
-        res.full_name, res.birth_date = fields["full_name"], fields["birth_date"]
-        res.phone, res.email = fields["phone"], fields["email"]
+        for key, value in (fields or {}).items():
+            setattr(res, key, value)
     except Exception:  # noqa: BLE001 — один битый файл не останавливает остальные
         res.error = "файл поврежден или не PDF"
     return res
@@ -197,8 +229,8 @@ def contract_in_file(path: Path, engine=None) -> Optional[ContractData]:
         return None
     res = ContractData(file=path.name, source="текст PDF")
     fields = parse_contract_text(text)
-    res.full_name, res.birth_date, res.phone, res.email = (fields["full_name"], fields["birth_date"],
-                                                           fields["phone"], fields["email"])
+    for key, value in fields.items():
+        setattr(res, key, value)
     return res
 
 
@@ -231,7 +263,7 @@ def read_contracts(paths: List[Path], engine=None, progress: Callable[[str], Non
 
 # Заголовки совпадают с реестром: этот файл можно загрузить кнопкой «Импорт реестра» — телефоны и e-mail
 # попадут в карточки клиентов (поиск по ФИО).
-EXCEL_COLUMNS = [("№", 6), ("ФИО", 36), ("Дата рождения", 14), ("Дата рождения (ДД.ММ.ГГГГ)", 16),
+EXCEL_COLUMNS = [("№", 6), ("Номер договора", 20), ("ФИО", 36), ("Дата рождения", 14), ("Дата рождения (ДД.ММ.ГГГГ)", 16),
                  ("Телефон", 16), ("E-mail", 30), ("Файл", 40)]
 
 
@@ -247,7 +279,7 @@ def export_contracts(rows: List[ContractData], out_path: Path) -> Path:
     for i, (_, width) in enumerate(EXCEL_COLUMNS, start=1):
         ws.column_dimensions[get_column_letter(i)].width = width
     for n, r in enumerate(rows, start=1):
-        ws.append([n, r.full_name, r.birth_date, r.birth_dotted, r.phone, r.email, r.file])
+        ws.append([n, r.number, r.full_name, r.birth_date, r.birth_dotted, r.phone, r.email, r.file])
         for cell in ws[ws.max_row][1:]:
             cell.number_format = "@"  # 010…, 930316 — как текст, без потери нулей
     ws.freeze_panes = "A2"

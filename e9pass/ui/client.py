@@ -1,5 +1,6 @@
 """Шаг 2: карточка клиента — профиль, документы, очередь Master-PDF."""
 
+import html
 from pathlib import Path
 
 from PySide6.QtCore import QSize, Qt
@@ -7,7 +8,7 @@ from PySide6.QtGui import QIcon, QKeySequence
 from PySide6.QtWidgets import (QCheckBox, QFileDialog, QFrame, QGridLayout, QLabel, QLineEdit, QMessageBox,
                                QScrollArea, QSizePolicy, QWidget)
 
-from .. import config, pdf_tools, services
+from .. import config, contract_docs, pdf_tools, services
 from ..db import BUILTIN_A4, BUILTIN_BACK, BUILTIN_FRONT
 from . import options, theme
 from .widgets import (BusyBar, DropZone, NoWheelComboBox, StageButton, button, capitals, clear_layout, frame, hbox, label, open_path, run_task,
@@ -323,6 +324,8 @@ class ClientPage(QWidget):
         self.btn_missing.setToolTip("Файлов этих документов больше нет в папке клиента — убрать их из списка")
         self.btn_missing.setVisible(bool(missing))
         self.btn_undo.setVisible(services.last_take(db, c.id) is not None)
+        contracts = contract_docs.numbered(db, c.id)
+        which = {d.id: (f"Договор {n}" if len(contracts) > 1 else "", number) for n, (d, number) in enumerate(contracts, 1)}
         for d in docs:
             row = QFrame()
             row.setObjectName("DocRow")
@@ -386,6 +389,12 @@ class ClientPage(QWidget):
                 line2 = hbox(st, pw, ok, spacing=8)
             else:
                 info = vbox(spacing=2)
+                mark, number = which.get(d.id, ("", ""))
+                if mark or number:
+                    no = label(" · ".join(x for x in (mark, f"№ {number}" if number else "номер не прочитан") if x), muted=True)
+                    no.setMinimumWidth(10)
+                    no.setTextInteractionFlags(Qt.TextSelectableByMouse)
+                    info.addWidget(no)
                 reason = label(d.detected_by or "", dim=True)
                 reason.setMinimumWidth(10)
                 info.addWidget(reason)
@@ -561,7 +570,26 @@ class ClientPage(QWidget):
         cid = self.client_id
         self._busy(f"Добавляю документы ({len(files)})…", "загрузка модели распознавания")
         run_task(services.add_documents, self.state.db, cid, files, on_progress=self._progress,
-                 on_done=lambda _r: (self._idle(), self.state.data_changed.emit()),
+                 on_done=lambda ids: (self._idle(), self._check_contracts(cid, ids)),
+                 on_fail=lambda err: (self._idle(), self.state.data_changed.emit(),
+                                      QMessageBox.warning(self, "Ошибка", err)))
+
+    def _check_contracts(self, cid, ids):
+        """Договор добавлен к уже имеющемуся: копия или второй — решает номер."""
+        db = self.state.db
+
+        def done(found):
+            self._idle()
+            self.state.data_changed.emit()
+            for x in found:
+                if ask_contract(self, db.client(cid), x):
+                    contract_docs.drop(db, cid, x["doc"])
+                    self.state.data_changed.emit()
+        if len(contract_docs.docs_of(db, cid)) < 2:
+            self.state.data_changed.emit()
+            return
+        self._busy("Сверяю номера договоров…", "")
+        run_task(lambda progress=None: contract_docs.check_new(db, cid, ids), on_done=done,
                  on_fail=lambda err: (self._idle(), self.state.data_changed.emit(),
                                       QMessageBox.warning(self, "Ошибка", err)))
 
@@ -604,8 +632,8 @@ class ClientPage(QWidget):
 
         def done(res):
             self._idle()
-            self.state.data_changed.emit()
             ids, left = res
+            self._check_contracts(cid, ids)
             self.state.busy_changed.emit(f"Забрано файлов: {len(ids)} · не тот клиент — «↶ Отменить»")
             if left:
                 QMessageBox.warning(self, "Забрать документы", f"Забрано файлов: {len(ids)}\n\nНе удалось убрать "
@@ -694,6 +722,34 @@ class ClientPage(QWidget):
     def show_scan(self):
         from .gallery import ScanGallery
         ScanGallery(self.state, self._alive() or [self.client_id], self.client_id, "Скан ID-карты", self).exec()
+
+
+def ask_contract(parent, client, x) -> bool:
+    """Окно о втором договоре. True — только что добавленный файл не нужен."""
+    def line(title, number, doc):
+        return f"<tr><td style='color:{theme.DIM}'>{title}&nbsp;&nbsp;</td><td><b>{number or 'номер не прочитан'}</b>" \
+               f"&nbsp;&nbsp;</td><td>{html.escape(doc.original_name or doc.path.name)}</td></tr>"
+    same, second = x["kind"] == contract_docs.SAME, x["kind"] == contract_docs.SECOND
+    title = "Этот договор уже есть" if same else "Второй договор" if second else "Похоже, договор уже есть"
+    text = {contract_docs.SAME: "Номер тот же, значит, это один и тот же договор.",
+            contract_docs.SECOND: "Номер другой, значит, это новый договор, а не копия. Он добавлен.<br>"
+                                  "При печати ID-карта напечатается после каждого договора.",
+            contract_docs.UNCLEAR: "Номер прочитать не удалось. Посмотрите файлы: это копия или второй договор?"}[x["kind"]]
+    box = QMessageBox(parent)
+    box.setWindowTitle(title)
+    box.setIcon(QMessageBox.Information if second else QMessageBox.Warning)
+    box.setTextFormat(Qt.RichText)
+    box.setText(f"<b>{html.escape(client.full_name or 'Клиент')}</b><br><br><table>{line('Уже есть', x['old_number'], x['old'])}"
+                f"{line('Добавлен' if second else 'Добавляете', x['number'], x['doc'])}</table><br>{text}")
+    if second:
+        box.addButton("Понятно", QMessageBox.AcceptRole)
+        box.exec()
+        return False
+    keep = box.addButton("Все равно добавить" if same else "Это второй договор", QMessageBox.DestructiveRole)
+    no = box.addButton("Не добавлять", QMessageBox.AcceptRole)
+    box.setDefaultButton(no)
+    box.exec()
+    return box.clickedButton() is not keep
 
 
 def confirm_delete_client(parent, c) -> bool:

@@ -11,7 +11,7 @@ from .. import services
 from ..archive import ARCHIVE_EXTENSIONS
 from ..db import BUILTIN_A4, BUILTIN_BACK, BUILTIN_BANK, BUILTIN_FRONT
 from . import options, theme
-from .widgets import (MONTHS_RU, STAGE_COLOR, DropZone, FlowLayout, StageButton, button, chip, clear_layout, frame,
+from .widgets import (MONTHS_RU, STAGE_COLOR, DropZone, FlowLayout, NoWheelComboBox, StageButton, button, chip, clear_layout, frame,
                       hbox, label, run_task, stat_tile, vbox, wrap_label)
 
 
@@ -289,6 +289,25 @@ class DashboardPage(QWidget):
             filters.addWidget(b)
         self.filter_buttons["all"].setChecked(True)
         filters.addStretch(1)
+        # фильтр по документу: есть он у клиента или нет (вместе с этапом и поиском)
+        self.doc_combo = NoWheelComboBox()
+        self.doc_combo.setMinimumWidth(210)
+        self.doc_combo.currentIndexChanged.connect(self._doc_chosen)
+        self.doc_group, self.doc_buttons = QButtonGroup(self), {}
+        doc_lay = hbox(label("Документ", dim=True), self.doc_combo, spacing=8)
+        for key in ("yes", "no"):
+            b = button("", chip=True)
+            b.setCheckable(True)
+            b.clicked.connect(self.refresh)
+            self.doc_group.addButton(b)
+            self.doc_buttons[key] = b
+            doc_lay.addWidget(b)
+        self.doc_buttons["no"].setChecked(True)
+        self.doc_reset = button("Сбросить", flat=True, on_click=lambda: self.doc_combo.setCurrentIndex(0))
+        doc_lay.addWidget(self.doc_reset)
+        doc_lay.addStretch(1)
+        self.doc_row = QWidget()
+        self.doc_row.setLayout(doc_lay)
         # выбор клиентов и передача коллеге
         self.selected = set()
         self.sel_label = label("", muted=True)
@@ -324,7 +343,7 @@ class DashboardPage(QWidget):
         # строка синхронизации — под названием месяца, чтобы шапка не стала шире
         root = vbox(hbox(switcher, vbox(self.month_label, self.sync_label, spacing=0), None, self.sync_b, self.search,
                          new_b, import_b, export_b, spacing=14),
-                    tiles, self.import_bar, filters, self.empty, scroll, footer,
+                    tiles, self.import_bar, filters, self.doc_row, self.empty, scroll, footer,
                     spacing=16, margins=(32, 24, 32, 20))
         self.setLayout(root)
         state.period_changed.connect(lambda _: (self.selected.clear(), self.refresh()))
@@ -341,6 +360,9 @@ class DashboardPage(QWidget):
             self.tiles.setColumnStretch(i, 2 if show else 0)
         self.tiles.setHorizontalSpacing(14 if show else 0)
         self.import_b.setVisible(options.on("home_import"))
+        self.doc_row.setVisible(options.on("home_docs"))
+        if not options.on("home_docs"):
+            self.doc_combo.setCurrentIndex(0)
         for b in (self.btn_send, self.btn_receive):
             b.setVisible(options.on("home_transfer"))
 
@@ -434,6 +456,33 @@ class DashboardPage(QWidget):
             return "local", "Только у тебя — появится у других после «Обновить»"
         return "local", "Только у тебя (у других удален или еще не получен) · есть на: " + ", ".join(sorted(has))
 
+    def _by_document(self, clients):
+        """Оставить клиентов, у которых выбранный документ есть (или которым его не хватает)."""
+        rules = [(r.doc_name, r.code) for r in self.state.db.rules()]
+        have = [(self.doc_combo.itemText(i), self.doc_combo.itemData(i)) for i in range(1, self.doc_combo.count())]
+        if rules != have:                        # типы документов поменяли в «Типах документов»
+            chosen = self.doc_combo.currentData()
+            self.doc_combo.blockSignals(True)
+            self.doc_combo.clear()
+            self.doc_combo.addItem("Любой", "")
+            for name, code in rules:
+                self.doc_combo.addItem(name, code)
+            self.doc_combo.setCurrentIndex(max(0, self.doc_combo.findData(chosen)))
+            self.doc_combo.blockSignals(False)
+        code = self.doc_combo.currentData()
+        for w in (*self.doc_buttons.values(), self.doc_reset):
+            w.setVisible(bool(code))
+        if not code:
+            return clients
+        with_doc = {c.id for c in clients if any(d.doc_type == code and d.path.exists() for d in self.state.db.documents(c.id))}
+        self.doc_buttons["yes"].setText(f"Есть · {len(with_doc)}")
+        self.doc_buttons["no"].setText(f"Нет · {len(clients) - len(with_doc)}")
+        want = self.doc_buttons["yes"].isChecked()
+        return [c for c in clients if (c.id in with_doc) == want]
+
+    def _doc_chosen(self, _i):
+        self.refresh()
+
     def _set_filter(self, key):
         self.filter = key
         self.refresh()
@@ -467,6 +516,7 @@ class DashboardPage(QWidget):
         q = self.search.text().strip().lower()
         if q:
             shown = [c for c in shown if q in c.full_name.lower() or q in c.arc_number]
+        shown = self._by_document(shown)
         self.state.shown_clients = [c.id for c in shown]
         clear_layout(self.grid)
         names = db.rule_names()
@@ -491,7 +541,9 @@ class DashboardPage(QWidget):
                                 i // 3, i % 3)
         for col in range(3):
             self.grid.setColumnStretch(col, 1)
-        self.empty.setVisible(not clients)
+        self.empty.setText("В этом месяце пока нет клиентов. Перетащите архивы в зону выше." if not clients else
+                           "С такими условиями клиентов нет.")
+        self.empty.setVisible(not shown)
         self._update_selection()
 
     # ------------------------------------------------------------ экспорт

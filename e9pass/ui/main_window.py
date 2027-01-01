@@ -318,8 +318,10 @@ class MainWindow(QMainWindow):
                     self._dropped_on_dashboard)
         if key == "contracts":
             from .. import contracts
-            return ("Отпустите, чтобы прочитать договоры",
-                    lambda f: f.suffix.lower() in contracts.CONTRACT_EXTENSIONS, self.pages["contracts"].add_files)
+            from .. import reconcile
+            return ("Отпустите, чтобы прочитать договоры или список Excel",
+                    lambda f: f.suffix.lower() in contracts.CONTRACT_EXTENSIONS | reconcile.EXTENSIONS,
+                    self.pages["contracts"].add_files)
         if key == "reshoot":
             from ..ocr.ocr_engine import IMAGE_EXTENSIONS
             return ("Отпустите, чтобы разложить новые фото по клиентам",
@@ -381,7 +383,7 @@ class MainWindow(QMainWindow):
                 return
             self.pages["client"].open(first[0].id)
         page = self.pages[key]
-        if hasattr(page, "refresh") and key in ("client", "print", "doctypes", "dashboard", "training", "reshoot"):
+        if hasattr(page, "refresh") and key in ("client", "print", "doctypes", "dashboard", "training", "reshoot", "contracts"):
             page.refresh()
         self.stack.setCurrentWidget(page)
         # карточка клиента — часть главного экрана: подсвечен «Импорт и реестр»
